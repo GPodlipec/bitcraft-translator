@@ -173,11 +173,34 @@ def capture_region(hwnd, phys_box):
     with tempfile.TemporaryDirectory(prefix="bitcraft_wgc_") as tmp_dir:
         output_path = os.path.join(tmp_dir, "capture.png")
         rx0, ry0, rx1, ry1 = rel_box
-        completed = subprocess.run(
-            [
+
+        # CETRDESETPETA GRESKA (nadjena na PyInstaller .exe testu - vidi
+        # opsiran komentar u main.py::_run_as_capture_worker za pun
+        # kontekst). U OBICNOM pokretanju iz izvora, capture_worker.py
+        # POSTOJI kao poseban .py fajl na disku i sys.executable je pravi
+        # python.exe koji zna da ga pokrene - CAPTURE_WORKER_PATH grana
+        # ispod i dalje radi identicno kao pre za taj slucaj. ALI u
+        # PyInstaller "--onefile" .exe-u, capture_worker.py NE postoji kao
+        # poseban fajl (spakovan je kao bajtkod unutar .exe-a), a
+        # sys.executable pokazuje na SAM .exe, ne na python.exe - zato
+        # SAMO kad je aplikacija frozen (getattr(sys, "frozen", False),
+        # standardan PyInstaller nacin provere), ponovo pokrecemo ISTI
+        # .exe sa "--capture-worker" flagom umesto da pokusamo da pokazemo
+        # na nepostojeci .py fajl - main.py hvata taj flag PRE bilo kakvog
+        # Qt koda i dispatch-uje direktno na capture_worker.main().
+        if getattr(sys, "frozen", False):
+            worker_args = [
+                sys.executable, "--capture-worker",
+                str(hwnd), str(rx0), str(ry0), str(rx1), str(ry1), output_path,
+            ]
+        else:
+            worker_args = [
                 sys.executable, CAPTURE_WORKER_PATH,
                 str(hwnd), str(rx0), str(ry0), str(rx1), str(ry1), output_path,
-            ],
+            ]
+
+        completed = subprocess.run(
+            worker_args,
             capture_output=True, text=True,
             # PRVA GRESKA - vidi napomena uz _BELOW_NORMAL_PRIORITY_CLASS
             # iznad: podproces se sada pokrece SA ISTIM (nizim) OS

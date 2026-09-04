@@ -1197,6 +1197,11 @@ class MainWindow(QWidget):
         self._is_running = False
         self.poll_worker = None
         self._retiring_workers = []
+        # CETRDESETSEDMA GRESKA - vidi opsirna napomena u stop_translator()/
+        # _finish_stop() ispod: True SAMO u kratkom prozoru izmedju klika
+        # na STOP i trenutka kad POSLEDNJI, vec-pokrenut PollWorker
+        # stvarno zavrsi.
+        self._stop_requested = False
 
         # _session_id: vidi napomenu na vrhu fajla ("VAZNA NAPOMENA O
         # '_session_id'") - svaka NOVA sesija prevoda (start_translator)
@@ -1706,8 +1711,14 @@ class MainWindow(QWidget):
         self.start_button.setEnabled(False)
         self.select_chat_button.setEnabled(False)
         self.stop_button.show()
+        self.stop_button.setEnabled(True)
 
         self._is_running = True
+        # Odbrambeno - ne bi trebalo da je stigla ovamo True (dugmad su
+        # onemogucena kroz ceo "Stopping..." prozor, vidi stop_translator()),
+        # ali NOVA sesija svakako treba da krene bez ikakvog naslednog
+        # "cekam da se prethodni ciklus zavrsi" stanja.
+        self._stop_requested = False
 
         # Nova sesija - novi ID (vidi napomenu uz self._session_id u
         # __init__). Svaki poziv koji ova sesija zakaze nosi ovaj isti
@@ -1720,18 +1731,65 @@ class MainWindow(QWidget):
         self._run_poll_cycle(session_id)
 
     def stop_translator(self):
-        # Logicki prekidac - NE ubijamo pozadinsku nit nasilno (QThread.terminate()
-        # je opasno, moze ostaviti capture_worker.py podproces "obesenim"
-        # ili WinRT u nekonzistentnom stanju). Ako je bas u tom trenutku
-        # neki PollWorker u toku, pustamo ga da prirodno zavrsi - njegov
-        # rezultat ce samo biti odbacen (vidi _handle_cycle_finished),
-        # jer ce _is_running vec biti False.
+        # CETRDESETSEDMA GRESKA (korisnikov izvestaj, potvrdjen terminalskim
+        # logom - "Session History" pregled posle STOP-a je NEDOSTAJAO
+        # poslednju uspesno prevedenu poruku, iako je terminal jasno
+        # pokazao da je OCR+prevod za nju USPEO - stampana je TEK POSLE
+        # "Translator stopped" natpisa): stari kod je, cim se klikne STOP,
+        # ODMAH radio celo zaustavljanje - zatvarao prozor sa prevodom,
+        # OTVARAO Review prozor sa dotadasnjom self.session_history, i
+        # (najvaznije) odmah uvecavao self._session_id. Ako je BAS U TOM
+        # TRENUTKU jedan PollWorker (hvatanje/OCR/prevod na pozadinskoj
+        # niti) vec bio u toku, kad bi kasnije STVARNO zavrsio
+        # (_handle_cycle_finished), njegov session_id vise NIJE odgovarao
+        # (vec uvecanom) self._session_id, pa je njegov - potpuno uspesno
+        # preveden! - rezultat bio TIHO ODBACEN: nikad nije stigao ni u
+        # overlay ni u Review prozor, iako ga je terminal ispisao.
+        #
+        # ISPRAVKA: ako PRI KLIKU na STOP postoji worker koji JOS NIJE
+        # zavrsio (self.poll_worker je i dalje u self._retiring_workers -
+        # vidi _run_poll_cycle/_retire_worker ispod), NE radimo odmah
+        # pravo zaustavljanje - samo gasimo self._is_running (da se NE
+        # zakaze SLEDECI ciklus posle ovog, vidi _run_poll_cycle/
+        # _schedule_next_cycle) i postavljamo self._stop_requested, a
+        # PRAVO zaustavljanje (_finish_stop - zatvaranje prozora, Review
+        # prozor, dugmad, self._session_id) odlazemo dok TAJ POSLEDNJI,
+        # vec-pokrenut ciklus STVARNO ne zavrsi. _handle_cycle_finished
+        # ispod sada prihvata njegov rezultat cak i kad je self._is_running
+        # vec False (i dalje proverava da mu session_id odgovara TRENUTNOJ,
+        # jos-nezavrsenoj sesiji), a _retire_worker sluzi kao bezbednosna
+        # mreza za slucaj da se taj poslednji ciklus umesto uspehom zavrsi
+        # nekim DRUGIM signalom (window_gone/capture_failed/unexpected_error).
+        #
+        # Logicki prekidac - NE ubijamo pozadinsku nit nasilno
+        # (QThread.terminate() je opasno, moze ostaviti capture_worker.py
+        # podproces "obesenim" ili WinRT u nekonzistentnom stanju) - vidi
+        # i closeEvent ispod za slucaj zatvaranja CELE aplikacije.
         self._is_running = False
 
-        # Uvecavamo i ovde (ne samo u start_translator) - cak i BEZ
-        # sledeceg START-a, ovo odmah "obezvredjuje" svaki eventualno vec
-        # zakazan QTimer.singleShot iz OVE sesije (njegov session_id vise
-        # nece odgovarati self._session_id).
+        if self.poll_worker is not None and self.poll_worker in self._retiring_workers:
+            self._stop_requested = True
+            self.status.setText("Status: Stopping (finishing current cycle)...")
+            self.start_button.setEnabled(False)
+            self.stop_button.setEnabled(False)
+            return
+
+        self._finish_stop()
+
+    def _finish_stop(self):
+        """Stvarno zaustavljanje (zatvaranje prozora sa prevodom, Review
+        prozor, reset dugmadi/statusa, uvecanje self._session_id) -
+        odvojeno od stop_translator() da bi moglo da se pozove i ODMAH
+        (nema ciklusa u toku) i ODLOZENO, tek posto poslednji vec-pokrenut
+        ciklus stvarno zavrsi - vidi CETRDESETSEDMA GRESKA u
+        stop_translator() iznad."""
+        self._stop_requested = False
+
+        # Uvecavamo TEK OVDE (ne odmah u stop_translator()) - ovo odmah
+        # "obezvredjuje" svaki eventualno vec zakazan QTimer.singleShot
+        # poziv iz OVE sesije (njegov session_id vise nece odgovarati
+        # self._session_id), ali TEK POSTO je poslednji ciklus ove sesije
+        # stvarno obradjen (vidi gore).
         self._session_id += 1
 
         if self.translation_window is not None:
@@ -1758,6 +1816,7 @@ class MainWindow(QWidget):
 
         self.start_button.setEnabled(True)
         self.select_chat_button.setEnabled(True)
+        self.stop_button.setEnabled(True)
         self.stop_button.hide()
 
     def _show_overlay_review_window(self):
@@ -1845,13 +1904,31 @@ class MainWindow(QWidget):
         worker.deleteLater()
         if worker in self._retiring_workers:
             self._retiring_workers.remove(worker)
+        # CETRDESETSEDMA GRESKA - bezbednosna mreza: ako je STOP kliknut
+        # dok je OVAJ worker bio u toku (self._stop_requested, vidi
+        # stop_translator()) i ovo je bio POSLEDNJI preostali worker,
+        # zavrsavamo pravo zaustavljanje OVDE, bez obzira KOJI je od
+        # njegova cetiri signala (finished_cycle/window_gone/
+        # capture_failed/unexpected_error) doneo njegov ishod - Qt-ov
+        # sopstveni "finished" signal (na koji je _retire_worker
+        # prikacen) UVEK puca posto se run() vrati, pa ovo garantovano
+        # zavrsi zaustavljanje cak i ako neki buduci ishod worker-a
+        # zaboravi da sam proveri self._stop_requested.
+        if self._stop_requested and not self._retiring_workers:
+            self._finish_stop()
 
     def _handle_cycle_finished(self, result, session_id):
-        if not self._is_running or session_id != self._session_id:
-            # STOP je kliknut (ili je prozor sa prevodom zatvoren, ili je
-            # u medjuvremenu pokrenuta NOVA sesija) dok je OVAJ ciklus bio
-            # u toku u pozadini - odbacujemo zakasneli rezultat, ne
-            # diramo vise nikakvo stanje niti prikaz.
+        if session_id != self._session_id:
+            # Ovaj poziv potice iz STARE, vec zamenjene sesije (nova
+            # START posle brzog STOP-a) - odbacujemo zakasneli rezultat,
+            # ne diramo vise nikakvo stanje niti prikaz. NAPOMENA -
+            # CETRDESETSEDMA GRESKA: namerno se OVDE vise NE proverava
+            # self._is_running - ako je STOP kliknut dok je bas OVAJ
+            # ciklus bio u toku, session_id se JOS UVEK poklapa (vidi
+            # stop_translator()/_finish_stop() iznad - self._session_id
+            # se uvecava TEK POSTO se ovaj poslednji ciklus obradi), pa
+            # njegov uspesno preveden rezultat ovde i dalje treba
+            # prihvatiti, ne odbaciti.
             return
 
         self.iteration = result["iteration"]
@@ -1866,6 +1943,15 @@ class MainWindow(QWidget):
                 # _show_overlay_review_window() posle STOP-a (overlay
                 # rezim), vidi napomenu na vrhu fajla.
                 self.session_history.append((css_color, translated))
+
+        if self._stop_requested:
+            # STOP je kliknut dok je bas OVAJ ciklus bio u toku - ovo mu
+            # je bio poslednji dozvoljen ciklus (vidi stop_translator()),
+            # zavrsavamo pravo zaustavljanje OVDE UMESTO zakazivanja
+            # sledeceg ciklusa, sada kad je njegov rezultat vec bezbedno
+            # zapisan iznad.
+            self._finish_stop()
+            return
 
         self._schedule_next_cycle(session_id)
 

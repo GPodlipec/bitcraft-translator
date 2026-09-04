@@ -11,9 +11,14 @@ __pycache__/
 # prvom pokretanju - ne treba ih verzionisati u git-u, vidi README.md).
 ocr_models/
 
-# PyInstaller izlaz (build/pakovanje .exe-a)
+# PyInstaller izlaz (build/pakovanje .exe-a). *.spec - PyInstaller sam
+# generise BitCraftTranslator.spec u korenu projekta pri svakom build-u
+# (vidi BUILD.md) - to je izveden/masinski generisan fajl (menja se sam
+# od sebe pri svakom pokretanju pyinstaller komande), ne rucno pisan
+# build-recept koji bi vredelo drzati pod verzijom.
 build/
 dist/
+*.spec
 *.spec.bak
 
 # OS/editor sum

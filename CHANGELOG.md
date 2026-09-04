@@ -9,11 +9,17 @@ numbers and this file are updated by hand.
 
 ## [1.0.0] - 2026-09-04
 
-First tagged, stable release. Everything up to this point was built and
-tuned iteratively, directly against real play sessions, without a formal
+First public release. Everything up to this point was built and tuned
+iteratively, directly against real play sessions, without a formal
 version number - this entry marks the point where that process is
-considered mature enough to call "1.0", with future changes tracked as
-proper revisions below it instead of an undifferentiated stream of edits.
+considered mature enough to actually hand to other players, with future
+changes tracked as proper revisions below it instead of an
+undifferentiated stream of edits.
+
+This includes a round of pre-release testing against the first packaged
+`.exe` builds specifically (not just running from source), which caught
+and fixed three real, user-facing problems before anyone else ever saw a
+release - see "Fixed during pre-release .exe testing" below.
 
 ### Core features
 
@@ -46,7 +52,51 @@ proper revisions below it instead of an undifferentiated stream of edits.
   number, shown in the main window's title bar and title label.
 - This changelog.
 - `BUILD.md` with PyInstaller packaging instructions for producing a
-  standalone Windows `.exe`.
+  Windows `.exe`.
+- **Startup splash screen** (`assets/splash.png`, shown via PyInstaller's
+  `--splash` mechanism) so the `.exe` isn't silently unresponsive for
+  10-15 seconds on first launch while PySide6/onnxruntime load.
+
+### Fixed during pre-release .exe testing
+
+Found and fixed by actually running the packaged `.exe` (not just
+`python src/main.py`) before calling this release final:
+
+- **Packaged `.exe` launched a duplicate, stuck GUI window instead of
+  translating.** `capture/window_capture.py` runs screen capture in a
+  separate OS process by re-invoking the running program with
+  `capture_worker.py`'s path - this works when running from source
+  (`python src/main.py`), but a frozen `.exe` has no `python.exe` to point
+  at a loose `.py` file, so it was unintentionally launching a second,
+  independent copy of the whole app instead. Fixed: when frozen
+  (`getattr(sys, "frozen", False)`), it re-launches the same `.exe` with a
+  `--capture-worker` flag, which `main.py` intercepts before touching
+  Qt and dispatches straight to the capture worker.
+- **Translation felt slow/laggy in the packaged `.exe`** (only after the
+  fix above made translation work at all). Root cause: the build used
+  PyInstaller's `--onefile` mode, which re-extracts the entire multi-
+  hundred-MB bundle into a fresh temp folder on *every* launch - and the
+  capture-worker mechanism above re-launches the `.exe` roughly every 3
+  seconds while translating, so that extraction cost was being paid over
+  and over during normal use. Fixed: switched packaging to `--onedir`,
+  which ships pre-extracted files so every launch (including the repeated
+  capture-worker relaunches) is effectively instant. See `BUILD.md`.
+- **STOP could silently drop the last translated line from both the
+  overlay and the post-STOP "Session History" review window**, even
+  though the terminal clearly showed it translated successfully. Root
+  cause: if STOP was clicked while a capture/OCR/translate cycle was
+  already in flight in the background, the app immediately finalized the
+  session (closed the overlay, built the Review window from whatever was
+  captured *so far*, and invalidated the session's internal ID) - so when
+  that already-running cycle finished moments later with a perfectly good
+  translation, the app no longer recognized it as belonging to the
+  current session and quietly discarded it. Fixed: STOP now waits for
+  that last in-flight cycle to actually finish (briefly showing "Stopping
+  (finishing current cycle)..." in the status bar in that case) before
+  finalizing the session, so its result is always kept. Verified against
+  real session logs (both a short and a much longer, busier one) by
+  comparing every line the terminal printed as translated against the
+  resulting Session History - full match, no drops, in either case.
 
 ### OCR misread corrections and gaming-abbreviation dictionary
 
