@@ -1,0 +1,23 @@
+# BitCraft Translator - Python zavisnosti
+#
+# Instalacija (Windows, PowerShell, unutar venv-a):
+#   python -m venv .venv
+#   .venv\Scripts\Activate.ps1
+#   pip install -r requirements.txt
+#
+# NAPOMENA: prva instalacija/prvo pokretanje ce dodatno preuzeti OCR
+# ONNX modele sa HuggingFace-a (automatski, u ocr_models/ folder) - to
+# je NORMALNO, samo prvi put traje malo duze i treba internet konekciju.
+
+PySide6
+numpy
+Pillow
+rapidocr_onnxruntime
+onnx
+huggingface_hub
+deep-translator
+
+# Windows-specifično (hvatanje prozora igre) - OVA APLIKACIJA RADI SAMO
+# NA WINDOWS-U, vidi README.md.
+pywin32
+windows-capture

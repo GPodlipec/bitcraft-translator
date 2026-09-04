@@ -1,0 +1,40 @@
+# Virtualno okruzenje
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Preuzeti OCR modeli (veliki fajlovi, preuzimaju se automatski pri
+# prvom pokretanju - ne treba ih verzionisati u git-u, vidi README.md).
+ocr_models/
+
+# PyInstaller izlaz (build/pakovanje .exe-a)
+build/
+dist/
+*.spec.bak
+
+# OS/editor sum
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Runtime podesavanja (generisu se lokalno pri prvom pokretanju, po
+# korisniku - ne treba ih verzionisati, vidi settings/config.json).
+settings/
+
+# Licni podaci/screenshotovi koriscen za testiranje (ako slucajno
+# zavrse u projektnom folderu) - NAMERNO uzak obrazac (ne "*.png" u
+# celini), da slucajno ne iskljuci app ikonicu ili druge stvarne resurse
+# (npr. assets/icon.ico za PyInstaller pakovanje).
+chat_test*.png
+test_*.png
+
+# Test/debug snimci ekrana koji su ostali u KORENU projekta tokom
+# razvoja (window capture/OCR dijagnostika) - obrazac je USIDREN na
+# koren ("/") tako da NE dira eventualne stvarne resurse unutar
+# assets/ ili drugih podfoldera.
+/*.png
