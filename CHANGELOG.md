@@ -33,6 +33,11 @@ release - see "Fixed during pre-release .exe testing" below.
 - Two display modes: a click-through **Overlay** drawn directly over the
   game's chat (matching the original message's color, non-blocking to
   mouse/keyboard input), and a **Separate window** next to the game.
+- **Write & Copy**: a separate section for translating your own outgoing
+  messages - type in your own language, pick a target language, and the
+  translation is copied straight to the clipboard, ready to paste into
+  chat. Works independently of START/STOP, with its own target language
+  and automatic detection of whatever language you typed in.
 - Adjustable overlay background color and opacity.
 - Settings (language, display mode, chat area, overlay appearance)
   persisted between runs via `QSettings`.

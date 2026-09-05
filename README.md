@@ -13,6 +13,7 @@ Real-time OCR + translation overlay for [BitCraft Online](https://bitcraftonline
   - **Overlay** - translation appears directly on top of the game's chat, in the original message color, click-through (doesn't block mouse/keyboard input to the game).
   - **Separate window** - a normal, scrollable window next to the game.
 - Adjustable overlay background color and opacity (0-100%).
+- **Write & Copy** - a separate section for translating your own outgoing messages: pick a target language, type your message, and the translation is copied straight to your clipboard, ready to paste into chat. Works independently of START/STOP, with its own target language and automatic detection of whatever language you typed in.
 - Remembers your language, display mode, chat area, and overlay position/appearance between runs.
 - After stopping an overlay session, a scrollable review window shows the full session history (useful for catching anything the overlay's live view scrolled past).
 
@@ -44,6 +45,10 @@ The first run downloads three OCR models (~a few hundred MB total) into an `ocr_
 5. Pick **Overlay** (translation appears directly over the chat) or **Separate window**.
 6. Click **START**. Click **STOP** when you're done.
 
+### Writing your own messages ("Write & Copy")
+
+Independent of the steps above, the **Write & Copy** section below the main controls lets you translate messages you want to *send*: pick the language to translate into, type your message, then press **Enter** (or click **Translate & Copy**). The app detects the language you typed in automatically and copies the translated text to your clipboard, ready to paste (**Ctrl+V**) into the game's chat. This works whether or not a translation session (START/STOP) is currently running.
+
 ## Known limitations
 
 This is a hobby project, tested primarily on one machine/setup. Please read this before relying on it:
@@ -52,7 +57,7 @@ This is a hobby project, tested primarily on one machine/setup. Please read this
 - **Occasional missed lines.** Very short or unusually styled messages can occasionally be missed by OCR entirely.
 - **Performance impact.** OCR runs periodically in the background and briefly uses CPU each cycle - on some machines this can cause minor, brief stutter in the game. Thread usage is capped to reduce this, but it isn't eliminated.
 - **Fixed capture area.** If the game window moves or resizes after you select the chat area, click STOP, re-select the area, and START again.
-- **Translation service.** Translation goes through [`deep-translator`](https://github.com/nidhaloff/deep-translator)'s unofficial wrapper around Google Translate's web service - not the paid, official Google Cloud Translation API. It can occasionally fail or be rate-limited (the app retries automatically a few times before giving up on a line); please don't rely on this for anything beyond casual chat translation.
+- **Translation service.** Translation (both incoming chat and Write & Copy) goes through [`deep-translator`](https://github.com/nidhaloff/deep-translator)'s unofficial wrapper around Google Translate's web service - not the paid, official Google Cloud Translation API. It can occasionally fail or be rate-limited (the app retries automatically a few times before giving up on a line); please don't rely on this for anything beyond casual chat translation.
 
 ## License
 
