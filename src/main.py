@@ -1,6 +1,74 @@
 import sys
 
 
+class _NullWriter:
+    """Prazan "fajl-nalik" objekat koji tiho ignorise svaki pokusaj
+    pisanja/flush-a - vidi _fix_stdio_for_windowed_build() ispod za
+    ceo razlog zasto ovo postoji."""
+
+    def write(self, *args, **kwargs):
+        pass
+
+    def flush(self, *args, **kwargs):
+        pass
+
+    def isatty(self):
+        return False
+
+
+def _fix_stdio_for_windowed_build():
+    """PEDESETA GRESKA (korisnikov izvestaj sa PRVOG PRAVOG testa na
+    tudjoj masini bez unapred preuzetih OCR modela): "Error loading OCR
+    model - 'NoneType' object has no attribute 'write'".
+
+    UZROK: aplikacija se pakuje sa "--windowed" (vidi BUILD.md) - bez
+    konzole. PyInstaster-ov bootloader u tom rezimu postavlja
+    sys.stdout/sys.stderr na None (nema konzole na koju bi se pisalo).
+    ensure_patched_script_model() u ocr/multi_recognizer.py, PRI PRVOM
+    pokretanju na masini bez vec preuzetih modela, preuzima fajlove preko
+    huggingface_hub.hf_hub_download() - koji automatski prikazuje
+    progress-bar preko tqdm biblioteke, a tqdm pokusava da PISE taj
+    progress-bar direktno u sys.stderr.write(...). Kad je sys.stderr None,
+    to puca bas sa ovom tacnom greskom - i to UNUTAR
+    MultiScriptOCR.__init__, sto ModelLoaderThread.run() (gui/main_window.py)
+    hvata i prikazuje kao "Error loading OCR model - ...", ostavljajuci
+    START trajno onemoguceno (namerno - vidi _on_models_failed).
+
+    OVO SE NIKAD NIJE POJAVILO NA RAZVOJNOJ MASINI jer su modeli tamo VEC
+    bili preuzeti/kesirani (preko ranijeg pokretanja iz izvora, `python
+    src/main.py`, gde STVARNA konzola postoji) - ensure_patched_script_model
+    se u tom slucaju odmah vraca (if os.path.exists(patched_model_path):
+    return ...) i hf_hub_download/tqdm se uopste ne pozivaju. Bag je zato
+    ostao neotkriven sve do PRVOG PRAVOG testa na tudjoj, "cistoj" masini.
+
+    OVO NIJE SAMO OCR-DOWNLOAD PROBLEM: gui/main_window.py ima jos NEKOLIKO
+    print() poziva (dijagnostika, "Translator stopped" i slicno) koji bi U
+    ISTOM windowed buildu PUKLI na ISTI nacin cim se izvrse - neki od njih
+    (npr. onaj u stop_translator()) NISU unutar zasticenog try/except bloka,
+    sto bi znacilo pravi pad cele aplikacije na STOP, ne samo neuspelo
+    ucitavanje modela.
+
+    ISPRAVKA: umesto da se zakrpi SAMO ocr/multi_recognizer.py (uskа
+    zakrpa za jedno mesto), popravljamo koren problema OVDE, PRE bilo
+    kog drugog koda - ako su sys.stdout/sys.stderr None (windowed build,
+    bilo glavni proces ILI --capture-worker podproces - oba prolaze kroz
+    main() ispod), zamenjujemo ih _NullWriter-om, koji tiho guta svaki
+    write()/flush() poziv umesto da baci AttributeError. Ovo resava
+    PROBLEM ZA SVAKI trenutni i buduci print()/progress-bar/logging poziv
+    u celoj aplikaciji (ukljucujuci bilo koju biblioteku koju koristimo),
+    ne samo za hf_hub_download/tqdm slucaj koji je ovaj konkretan izvestaj
+    otkrio. Bezopasno je i kad konzola POSTOJI (npr. pokretanje iz izvora)
+    - tada su sys.stdout/sys.stderr vec ispravni file objekti (nisu None),
+    pa se ovde nista ne dira."""
+    if sys.stdout is None:
+        sys.stdout = _NullWriter()
+    if sys.stderr is None:
+        sys.stderr = _NullWriter()
+
+
+_fix_stdio_for_windowed_build()
+
+
 def _run_as_capture_worker():
     """CETRDESETPETA GRESKA (nadjena na PyInstaller .exe testu - korisnikov
     izvestaj: posle klika na START, pojavi se DRUGA, sasvim nova kopija

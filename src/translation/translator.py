@@ -891,6 +891,60 @@ RETRY_DELAY_SECONDS = 1.5
 
 
 # ---------------------------------------------------------------------------
+# CETRDESETDEVETA GRESKA (korisnikov predlog posle CETRDESETOSMA GRESKA
+# ispravke iznad): fiksni engleski tekst za "[translation failed...]" jeste
+# BOLJI od stare srpske verzije (bar je dosledan sa ostatkom UI-ja), ali
+# korisnik je predlozio pametniju varijantu - POKUSAJ da se ova KONKRETNA
+# recenica prevede na korisnikov IZABRANI ciljni jezik (isti Google Translate
+# poziv, samo za OVU jednu fiksnu englesku frazu), pa ZAPAMTI taj prevod po
+# jeziku (cache ispod) i koristi ga ubuduce BEZ ponovnog pozivanja mreze -
+# dok se jezik ne promeni. Ako pokusaj ne uspe, koristi se engleski OVAJ PUT,
+# ali se NISTA ne pamti kao "trajni neuspeh" - sledeci put kad zatreba (bilo
+# koji sledeci red ciji prevod ne uspe), pokusace se OPET, sve dok jednom ne
+# uspe. Ovo je bezbedno i jeftino: ne dodaje nikakve ponovne pokusaje za
+# SAM prevod chat-a (translate_line/translate ostaju MAX_TRANSLATE_ATTEMPTS
+# kao i do sada) - ovo je SAMO JEDAN dodatan, jednokratan poziv za ovu kratku
+# frazu, i to najvise jednom po ciljnom jeziku (posle toga se cita iz cache-a).
+#
+# NAMERNO se prevodi SAMO fiksna fraza ("Translation failed after N
+# attempts"), NIKAD i sam "last_error" deo (sirova poruka o gresci od
+# deep-translator/mreze, npr. tekst izuzetka) - taj deo ostaje UVEK na
+# engleskom, jer je to tehnicki detalj namenjen dijagnostici/prijavljivanju
+# problema (kopira se npr. u bug-report), ne prirodan tekst za citanje, i
+# njegov sadrzaj se menja iz poziva u poziv pa se ionako ne bi mogao cuvati u
+# cache-u na isti nacin.
+_FAILURE_NOTICE_CACHE = {}
+
+
+def _failure_notice_phrase(target_language):
+    """Vraca frazu "Translation failed after N attempts" prevedenu na
+    target_language, uz cuvanje/citanje iz _FAILURE_NOTICE_CACHE (vidi
+    napomena iznad, CETRDESETDEVETA GRESKA). Nikad ne baca izuzetak - u
+    najgorem slucaju vraca engleski original."""
+    english = f"Translation failed after {MAX_TRANSLATE_ATTEMPTS} attempts"
+
+    if not target_language or target_language == "en":
+        return english
+
+    cached = _FAILURE_NOTICE_CACHE.get(target_language)
+    if cached is not None:
+        return cached
+
+    try:
+        translated = GoogleTranslator(source="en", target=target_language).translate(english)
+    except Exception:
+        translated = None
+
+    if not translated:
+        # Ne pamtimo neuspeh - sledeci put (sledeci red ciji prevod ne
+        # uspe) pokusace se ponovo, dok jednom ne uspe.
+        return english
+
+    _FAILURE_NOTICE_CACHE[target_language] = translated
+    return translated
+
+
+# ---------------------------------------------------------------------------
 # DESETA GRESKA - detekcija "prevoda" koji je u stvari samo TRANSLITERACIJA
 # (fonetski prepis u drugo pismo, ne stvaran prevod) - vidi opsiran komentar
 # uz poziv _looks_like_transliteration() u ChatTranslator.translate_line()
@@ -1216,9 +1270,16 @@ class ChatTranslator:
             )
 
         if translated is None and last_error is not None:
+            # CETRDESETOSMA/CETRDESETDEVETA GRESKA - vidi opsirna napomena
+            # uz _failure_notice_phrase() i _FAILURE_NOTICE_CACHE iznad.
+            # Ukratko: pokusava se PREVOD ove kratke fraze na
+            # self.target_language (uz cuvanje po jeziku), sa engleskim kao
+            # bezbednim fallback-om dok taj pokusaj ne uspe. "last_error"
+            # namerno ostaje uvek na engleskom (tehnicki detalj).
+            notice = _failure_notice_phrase(self.target_language)
             return (
                 prefix + message
-                + f"  [prevod nije uspeo posle {MAX_TRANSLATE_ATTEMPTS} pokusaja: {last_error}]",
+                + f"  [{notice}: {last_error}]",
                 True,
             )
 
@@ -1366,7 +1427,12 @@ class OutgoingTranslator:
         translated, last_error = _translate_with_retries(self._translator, protected)
 
         if translated is None and last_error is not None:
-            return text + f"  [prevod nije uspeo posle {MAX_TRANSLATE_ATTEMPTS} pokusaja: {last_error}]"
+            # CETRDESETOSMA/CETRDESETDEVETA GRESKA - vidi opsirna napomena
+            # uz identicnu ispravku u ChatTranslator.translate_line()
+            # iznad, i uz _failure_notice_phrase() definiciju na vrhu
+            # fajla.
+            notice = _failure_notice_phrase(self.target_language)
+            return text + f"  [{notice}: {last_error}]"
 
         if not translated:
             return text

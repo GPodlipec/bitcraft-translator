@@ -7,6 +7,50 @@ and versioning follows a simple `MAJOR.MINOR.PATCH` scheme described in
 `src/version.py`. This project does not have automated releases/CI - version
 numbers and this file are updated by hand.
 
+## [1.0.1] - 2026-09-06
+
+First patch after the public v1.0.0 release, based on real feedback from
+the first outside testers (not just pre-release testing on the
+developer's own machine).
+
+### Fixed
+
+- **Startup could fail permanently on a genuinely fresh machine** (no
+  OCR models downloaded yet), showing `Error loading OCR model -
+  'NoneType' object has no attribute 'write'` and leaving START disabled
+  with no way to recover short of reinstalling. Root cause: the app is
+  packaged `--windowed` (no console - see `BUILD.md`), which makes
+  `sys.stdout`/`sys.stderr` `None` at runtime - and the very first
+  OCR-model download (via `huggingface_hub`) shows a `tqdm` progress bar
+  that writes directly to `sys.stderr`, crashing the instant
+  `None.write()` is called. This never surfaced during development
+  because the developer's machine already had models cached locally
+  (from running `python src/main.py`, where a real console exists) - it
+  only appeared on a true first-run test on someone else's machine.
+  Fixed at the source in `main.py`: `sys.stdout`/`sys.stderr` are now
+  replaced with a no-op writer whenever they are `None`, before any
+  other code runs - this protects every current and future
+  `print()`/progress-bar call in the app, not just this one call site.
+- **The "translation failed" notice appended to a line was hardcoded in
+  Serbian**, regardless of the language the user was actually
+  translating into - confusing for anyone using any other target
+  language. It now first tries to translate that short notice into the
+  user's actual target language (remembering the result per language,
+  so the translation only ever has to happen once), falling back to
+  English only until that attempt succeeds. The underlying technical
+  error detail (the exact reason the translation failed) intentionally
+  stays in English always, since it's a diagnostic detail aimed at
+  reporting the problem, not natural language meant to be read. Applies
+  to both the main incoming-chat translation and the "Write & Copy"
+  feature.
+
+### Documentation
+
+- Documented the "Write & Copy" feature (translating your own outgoing
+  messages to the clipboard) in `README.md` and `USER_MANUAL.pdf` - it
+  existed since before the v1.0.0 release but was never actually
+  written up anywhere.
+
 ## [1.0.0] - 2026-09-04
 
 First public release. Everything up to this point was built and tuned
