@@ -79,7 +79,11 @@ import difflib
 import re
 import time
 
-from deep_translator import GoogleTranslator
+import py3langid
+import requests
+from deep_translator import GoogleTranslator, MyMemoryTranslator
+
+from config.languages import LANGUAGE_NAME_BY_CODE
 
 # DEVETNAESTA GRESKA (vidi opsiran komentar uz definicije u
 # utils/chat_processing.py) - normalizacija OCR "lookalike" varijanti
@@ -800,6 +804,35 @@ def sanitize_greek_lookalikes(text):
 # teorijski da promasi neki drugi oblik greske, ili - malo verovatno u
 # chatu igre - da pogodi legitimnu poruku koja bas sadrzi ove fraze), ali
 # hvata TACNO potvrdjeni slucaj sa testa.
+# PEDESETTRECA GRESKA (korisnikov stvaran test, posle PEDESETDRUGA GRESKA
+# ugradnje MyMemory-ja u lanac): MyMemory je POTVRDJENO NA STVARNOM TESTU
+# isti "lazan uspeh" obrazac, ali SVOJ, drugaciji oblik - kad se posalje
+# source="auto" (sto je deep_translator.MyMemoryTranslator do sada UVEK
+# radio u ovom fajlu, jer deep_translator-ova KLIJENTSKA validacija
+# pogresno smatra "auto" univerzalno ispravnim za SVAKI provajder, bez
+# obzira da li TAJ KONKRETNI servis to stvarno podrzava), MyMemory-jev
+# STVARAN server vraca HTTP 200 sa telom gde je responseData.translatedText
+# bukvalno: "'AUTO' IS AN INVALID SOURCE LANGUAGE . EXAMPLE: LANGPAIR=
+# EN|IT USING 2 LETTER ISO OR RFC3066 LIKE ZH-CN. ALMOST ALL LANGUAGES
+# SUPPORTED BUT SOME MAY HAVE NO CONTENT" - ni traga od HTTP greske ni od
+# JSON polja za gresku, pa se ovaj tekst do sada provlacio kroz CEO lanac
+# kao da JE stvaran prevod, i bio PRIKAZAN korisniku bukvalno za skoro
+# SVAKI red (tacno onda kad su sva 3 Google provajdera ispred MyMemory-ja
+# u lancu vec bila promasila - vidi _MyMemoryAutoDetectTranslator ispod za
+# stvarnu ispravku, koja MyMemory-ju salje PRAVI izvorni jezik umesto
+# "auto"). Ovaj marker je DODATNA, nezavisna zastita (odbacuje ovaj
+# TACAN tekst ako se ikad ponovo pojavi, iz bilo kog razloga) - ne
+# zamenjuje stvarnu ispravku, samo je pojacava.
+#
+# Drugi marker ("mymemory warning") je ANTICIPATIVAN, ne potvrdjen na
+# testu - MyMemory-jeva SOPSTVENA zvanicna dokumentacija najavljuje da
+# anonimni (bez e-mail adrese) pozivi imaju dnevni limit (~5000 reci/dan po
+# IP adresi) i da se PREKORACENJE tog limita vraca NA ISTI nacin (tekst
+# upozorenja upisan u translatedText, bez HTTP/JSON signala greske) - isti
+# "lazan uspeh" mehanizam kao iznad, samo drugi okidac. Dodato unapred jer
+# je cena zanemarljiva (jedna dodatna fraza u provazi) a bez nje bi se
+# tacno ista greska ponovila cim korisnik (ili vise korisnika sa iste
+# javne IP adrese) jednog dana premasi taj limit.
 # ---------------------------------------------------------------------------
 _ERROR_RESPONSE_MARKERS = (
     "server error",
@@ -808,6 +841,8 @@ _ERROR_RESPONSE_MARKERS = (
     "error 500",
     "error 429",
     "error 403",
+    "is an invalid source language",
+    "mymemory warning",
 )
 
 
@@ -959,6 +994,143 @@ def _alpha_only(text):
     razmaci se uklanjaju). Pomocna funkcija za _looks_like_transliteration
     - vidi DVADESETDEVETA GRESKA napomena tamo zasto je ovo potrebno."""
     return "".join(ch for ch in text if ch.isalpha())
+
+
+# ---------------------------------------------------------------------------
+# PEDESETPRVA GRESKA (korisnikov zahtev) - oznaka izvornog jezika
+# ("[English]") na kraju svakog USPESNO prevedenog reda, u UI-ju prikazana
+# manjim, UVEK boldovanim fontom (vidi gui/line_rendering.py). Ovaj deo
+# ODREDJUJE koji je jezik u pitanju.
+#
+# Google Translate (kroz deep-translator) SAM prepoznaje izvorni jezik
+# (GoogleTranslator(source="auto", ...), vidi napomenu na vrhu fajla) - ALI
+# ta informacija NIGDE ne izlazi kroz translate() poziv, koji vraca SAMO
+# preveden tekst. Da bismo je saznali, potrebna nam je SOPSTVENA, ODVOJENA
+# detekcija - namerno OFFLINE (py3langid, bez dodatnog mreznog poziva ka
+# Google-u), da ne bismo UDVOSTRUCILI vec dobro poznat rizik od Google
+# rate-limit/server gresaka (vidi opsirne TRIDESETA/TRIDESETPRVA/
+# TRIDESETDRUGA/TRIDESETTRECA GRESKA napomene iznad uz MAX_TRANSLATE_ATTEMPTS)
+# - offline detekcija nikad ne moze da bude UZROK dodatne mrezne greske.
+#
+# STA TACNO SALJEMO NA DETEKCIJU: "protected" tekst (posle
+# _protect_brackets/_protect_passthrough/expand_gaming_abbreviations/
+# _lowercase_all_caps_words, TACNO isti tekst koji se salje na PREVOD) - NE
+# sirovu poruku. Ovo je NAMERNO, ne slucajno: kratke gejmerske skracenice
+# (npr. "gg") su do tog trenutka VEC razvijene u pun engleski oblik ("good
+# game") - detekcija na TOM obliku je pouzdanija (i tacna: "gg" JESTE
+# engleski sleng), dok su smajlici/"lol"-tipa reci/imena predmeta u
+# zagradama VEC zamenjeni cifarskim placeholder tokenima koji ne unose sum
+# u detekciju (cifre ne nose jezicki signal).
+#
+# NEPOUZDANA/PREKRATKA poruka (manje od _MIN_ALPHA_CHARS_FOR_LANGUAGE_LABEL
+# slovnih karaktera - npr. ceo red je bio SAMO "lol", pa je posle protect
+# koraka ostao SAMO cifarski token) - NAMERNO se ODUSTAJE od oznake umesto
+# da se nagadja (isti princip kao svuda u ovom fajlu - vidi npr. DESETA
+# GRESKA, CETRNAESTA GRESKA: ne prikazujemo nesto u sta nismo dovoljno
+# sigurni). Isto tako, ako detektovani kod nije nijedan od 133 jezika koje
+# Google Translate/ovaj UI uopste poznaje (LANGUAGE_NAME_BY_CODE), ili se
+# poklapa sa CILJNIM jezikom prevoda (poredjenje kroz PUNO IME, ne sirov
+# kod - vidi napomenu uz LANGUAGE_NAME_BY_CODE u config/languages.py zasto
+# "he"/"iw" i "zh"/"zh-CN" moraju da se poredi ovako) - oznaka se izostavlja.
+_MIN_ALPHA_CHARS_FOR_LANGUAGE_LABEL = 3
+
+# POTVRDJENO NA STVARNOM TESTU (izolovana simulacija, pre ugradnje u
+# ChatTranslator): recenica NESUMNJIVO napisana na srpskom ("zdravo
+# prijatelju kako si"), sa CILJNIM jezikom bas "Serbian", py3langid je
+# detektovao kao "Croatian" - obicno poredjenje "detektovano == ciljno"
+# OVDE PROMASI (razlicite reci), pa bi se korisniku pogresno prikazala
+# "[Croatian]" oznaka na poruci koja JE VEC na ciljnom jeziku - tacno
+# obrnuto od korisnikove odluke ("ne prikazuj oznaku" kad se izvorni
+# poklapa sa ciljnim). Uzrok: srpski/hrvatski/bosanski su MEDJUSOBNO
+# GOTOVO IDENTICNI (istorijski "srpsko-hrvatski") - cak i dobri jezicki
+# detektori ih cesto mesaju, narocito na kratkim recenicama. Ova aplikacija
+# ima srpski kao PODRAZUMEVAN ciljni jezik (vidi ChatTranslator.__init__),
+# pa je ovo OCEKIVAN, ne redak slucaj za NASU konkretnu publiku - zato se
+# eksplicitno tretira kao "ISTI jezik" za potrebe ovog poredjenja (NE i za
+# sam PRIKAZ detekcije kad se stvarno RAZLIKUJE od ciljnog - tada se i
+# dalje ispravno prikazuje "[Croatian]"/"[Bosnian]"/"[Serbian]" kako je
+# detektovano).
+_LANGUAGE_EQUIVALENCE_CLUSTERS = [
+    frozenset({"Serbian", "Croatian", "Bosnian"}),
+]
+
+
+def _same_language_family(name_a, name_b):
+    """True ako su name_a/name_b ISTO ime, ili pripadaju istoj poznatoj
+    "porodici" iz _LANGUAGE_EQUIVALENCE_CLUSTERS iznad (vidi napomenu
+    tamo)."""
+    if name_a == name_b:
+        return True
+    return any(name_a in cluster and name_b in cluster for cluster in _LANGUAGE_EQUIVALENCE_CLUSTERS)
+
+
+# DRUGA ISPRAVKA - PRVI test (izolovana simulacija sa "hello there" kao
+# poslatim tekstom) je otkrio jos gori slucaj od ocekivane "manje
+# pouzdanosti na kratkim porukama" (vidi napomenu iznad) - py3langid je
+# DOSLEDNO (ne slucajno) i sa VISOKOM ocenom proglasio "hello there"
+# (nedvosmisleno engleska fraza) za "sesoto" (juznoafricki jezik), sa
+# engleskim tek na DRUGOM mestu (razlika u "oceni" svega ~2.5 - vidi
+# py3langid.rank() ispod). "gg"/"lol"/"hi"/"ty"/"brb" testirani izolovano
+# pokazuju isti obrazac (skoro NIKAKAV razmak izmedju prvog i drugog
+# pogodka, ili cak POGRESAN prvi pogodak) - kratke gejmerske/chat fraze su
+# GENERALNO na ivici onoga sto ovaj model uopste moze pouzdano da razlikuje.
+# Sama duzina teksta (_MIN_ALPHA_CHARS_FOR_LANGUAGE_LABEL iznad) NIJE
+# dovoljna zastita - "hello there" ima 10 slovnih karaktera, daleko iznad
+# tog praga, a SVEJEDNO je pogresno prepoznat.
+#
+# Ispravka: umesto classify() (koji vraca SAMO najbolji pogodak), koristimo
+# rank() (ceo poredak SVIH kandidata po oceni) i zahtevamo da prvi pogodak
+# bude UBEDLJIVO ispred drugog - razlika u oceni bar
+# _MIN_LANGUAGE_DETECTION_SCORE_MARGIN. Kalibrisano na stvarnim test
+# frazama (razlike u oceni, py3langid.rank()):
+#   "hello there" (POGRESAN pogodak "sesoto")            margin ~2.51 -> ODBACENO
+#   "nice one" (ispravan, ali "hrvatski" TESNO iza)       margin ~0.71 -> ODBACENO
+#   "good game" (razvijeno iz "gg", ispravno "engleski")  margin ~3.60 -> PRIHVACENO
+#   "see you later" (ispravno "engleski")                 margin ~3.86 -> PRIHVACENO
+#   "thanks a lot" (ispravno "engleski")                  margin ~8.02 -> PRIHVACENO
+#   "hello how are you doing today" (ispravno "engleski") margin ~15.25 -> PRIHVACENO
+# Prag 3.0 je namerno izmedju najboljeg POGRESNOG slucaja (2.51) i
+# najgoreg ISPRAVNOG kratkog slucaja koji jos zelimo da zadrzimo (3.60) -
+# cena je da se poneka ispravna ALI NEODLUCNA kratka fraza (npr. "nice
+# one") izostavi, sto je BEZBEDNIJA greska (izostavljena oznaka) od
+# POGRESNE oznake (npr. "[Sesotho]" na ocigledno engleskoj poruci).
+_MIN_LANGUAGE_DETECTION_SCORE_MARGIN = 3.0
+
+
+def _source_language_label(text, target_language):
+    """Vraca puno, citljivo ime izvornog jezika teksta (npr. "English"),
+    ili None ako ne moze pouzdano da se odredi (vidi
+    _MIN_LANGUAGE_DETECTION_SCORE_MARGIN iznad), nije jedan od poznatih 133
+    jezika, ili se poklapa sa target_language (tada zapravo nije ni bilo
+    "pravog" prevoda - vidi opsirna napomena iznad _MIN_ALPHA_CHARS_FOR_
+    LANGUAGE_LABEL)."""
+    if len(_alpha_only(text)) < _MIN_ALPHA_CHARS_FOR_LANGUAGE_LABEL:
+        return None
+
+    try:
+        ranked = py3langid.rank(text)
+    except Exception:
+        # Isti princip kao svuda u ovom fajlu (npr. _failure_notice_phrase)
+        # - ovo je SAMO kozmeticka oznaka, nikad ne sme da obori ceo prevod
+        # zbog neuspesne detekcije.
+        return None
+
+    if len(ranked) < 2:
+        return None
+
+    (detected_code, top_score), (_, second_score) = ranked[0], ranked[1]
+    if top_score - second_score < _MIN_LANGUAGE_DETECTION_SCORE_MARGIN:
+        return None
+
+    detected_name = LANGUAGE_NAME_BY_CODE.get(detected_code.lower())
+    if not detected_name:
+        return None
+
+    target_name = LANGUAGE_NAME_BY_CODE.get((target_language or "").lower())
+    if _same_language_family(detected_name, target_name):
+        return None
+
+    return detected_name
 
 
 def _looks_like_transliteration(restored, message, threshold=TRANSLITERATION_SIMILARITY_THRESHOLD):
@@ -1149,6 +1321,387 @@ def _translate_with_retries(translator_instance, text):
     return translated, last_error
 
 
+# ---------------------------------------------------------------------------
+# PEDESETDRUGA GRESKA (korisnikov zahtev, posle opsirnog zajednickog
+# istrazivanja - vidi razgovor) - prevod je do sada zavisio OD JEDNOG
+# JEDINOG izvora (Google Translate, preko deep_translator-ovog /m "html
+# scraping" endpoint-a). Korisnik je prijavio da su poslednjih
+# nedelja/meseci SVI prevodi pocinjali da se vracaju kao greska - UZIVO
+# testiranje (direktan HTTP poziv ka translate.google.com/m, iz istog
+# razgovora) je POTVRDILO da Google TRENUTNO ovaj endpoint blokira
+# "/sorry/index" CAPTCHA/bot-provera stranicom (HTTP 200 sa HTML-om koji
+# NIJE prevod - deep_translator.GoogleTranslator ovo VEC ispravno
+# prepoznaje kao gresku, jer BeautifulSoup ne nadje ocekivan "div.t0"
+# element na toj stranici - nije bila potrebna nikakva izmena TAMO).
+#
+# ISTO uzivo testiranje je pokazalo da DVA poznata REZERVNA Google
+# endpoint-a (translate.googleapis.com?client=gtx,
+# clients5.google.com?client=dict-chrome-ex - oba koriste DRUGI, STARIJI
+# Google Translate "unofficial" API, ne /m HTML stranicu) TRENUTNO i dalje
+# RADE - ALI nisu imuni: vec posle par brzih uzastopnih poziva i NJIH je
+# pogodila ISTA "/sorry/index" blokada. Zakljucak: Google-ovo ogranicenje
+# je verovatno vezano za IP adresu/reputaciju u celini, ne za pojedinacan
+# endpoint - dodavanje ovih rezervnih endpoint-a NE GARANTUJE resenje, ali
+# POVECAVA sansu da BAR JEDAN od tri prodje u datom trenutku (bolje nego
+# osloniti se na samo jedan, bez ikakve dodatne cene kad prvi uspe).
+#
+# Kao DODATNA, nezavisna linija odbrane (korisnikov izricit zahtev), dodata
+# su jos DVA, potpuno odvojena izvora prevoda:
+#
+#   - DeepL (api-free.deepl.com) - najbolji kvalitet od sva tri izvora, ALI
+#     zahteva da SVAKI korisnik aplikacije napravi SVOJ LICNI, besplatan
+#     DeepL API nalog (vidi gui/main_window.py, polje za API kljuc) -
+#     korisnik je ovo izricito zatrazio ("neka se svako sam registruje na
+#     deepl kao preduslov"). VAZNA NAPOMENA (korisnik treba da zna): DeepL-
+#     ov besplatan "Developer" plan (provereno UZIVO na zvanicnoj cenovnoj
+#     stranici, decembar 2026.) daje JEDNOKRATAN kredit od 1.000.000
+#     karaktera PO NALOGU - NE mesecnu, obnovljivu kvotu. Kad se potrosi,
+#     DeepL prestaje da radi za TAJ nalog (sledeci provajder u lancu ispod
+#     preuzima, prevod i dalje radi, samo bez DeepL kvaliteta za tog
+#     korisnika od tog trenutka).
+#
+#     NAMERNO NE koristimo deep_translator.DeeplTranslator (ugradjenu
+#     klasu) za ovo - direktnim citanjem NJENOG izvornog koda (deep-
+#     translator==1.11.4, najnovija verzija na PyPI-ju, decembar 2026.)
+#     potvrdjeno je da ugradjena DEEPL_LANGUAGE_TO_CODE lista ima SAMO 27
+#     jezika i NE SADRZI srpski/hrvatski/bosanski uopste - biblioteka
+#     ocigledno nije azurirana da prati DeepL-ovo siroko prosirenje jezika
+#     - pa bi ODBILA "sr" kao cilj PRE slanja ijednog zahteva, iako DeepL-
+#     ova ZVANICNA lista jezika (support.deepl.com, provereno uzivo u istom
+#     razgovoru) srpski VEC ima. _DeepLHTTPTranslator ispod je tanak,
+#     DIREKTAN HTTP omotac koji ne pretpostavlja unapred koji je jezik
+#     podrzan - pusta STVARAN odgovor DeepL servera da odluci (neuspeh =
+#     obican neuspeh ovog provajdera, lanac ide dalje, isto kao i svaki
+#     drugi mrezni kvar).
+#
+#   - MyMemory (api.mymemory.translated.net) - POSLEDNJA linija odbrane,
+#     besplatno bez registracije, ali slabijeg kvaliteta (prevodilacka
+#     memorija/baza, ne neuronski prevod) i sa ogranicenom dnevnom kvotom
+#     (5000 karaktera/dan anonimno) - zato POSLEDNJI u redosledu, ne prvi.
+#     Koristi VEC postojecu deep_translator.MyMemoryTranslator klasu (ta
+#     biblioteka ovde NEMA isti problem sa zastarelom listom), ALI zahteva
+#     SOPSTVENE, regionalne kodove jezika (npr. "sr-Latn-RS" umesto prostog
+#     "sr") - vidi _MYMEMORY_TARGET_CODE_OVERRIDES ispod.
+#
+# REDOSLED POKUSAJA (vidi _build_provider_chain ispod): DeepL (SAMO ako je
+# korisnik uneo svoj kljuc) -> Google /m (postojece, dokazano ponasanje,
+# NETAKNUTO) -> Google gtx -> Google dict-chrome-ex -> MyMemory. Prelazak
+# na SLEDECI provajder desava se SAMO kad TRENUTNI potpuno iscrpi svoja 3
+# pokusaja (_translate_with_retries, NEPROMENJENA funkcija iznad) - vidi
+# _translate_with_provider_chain ispod. SVI provajderi su BESPLATNI -
+# korisnik je eksplicitno trazio da OSTANE tako (nijedan placen API nije
+# dodat, DeepL-ov besplatan nivo NE trazi platnu karticu za registraciju).
+# ---------------------------------------------------------------------------
+
+
+class _GoogleGtxTranslator:
+    """Rezervni Google Translate izvor #1 (translate.googleapis.com,
+    client=gtx) - vidi PEDESETDRUGA GRESKA iznad. Koristi se SAMO kad
+    glavni GoogleTranslator (/m) potpuno promasi (iscrpi sva 3 pokusaja)."""
+
+    def __init__(self, target_language):
+        self.target_language = target_language
+
+    def translate(self, text):
+        response = requests.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={
+                "client": "gtx",
+                "sl": "auto",
+                "tl": self.target_language,
+                "dt": "t",
+                "q": text,
+            },
+            timeout=10,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"gtx endpoint HTTP {response.status_code}")
+        data = response.json()
+        segments = data[0] if data else []
+        return "".join(segment[0] for segment in segments if segment and segment[0])
+
+
+class _GoogleDictChromeExTranslator:
+    """Rezervni Google Translate izvor #2 (clients5.google.com,
+    client=dict-chrome-ex) - vidi PEDESETDRUGA GRESKA iznad. Koristi se
+    SAMO ako i glavni GoogleTranslator (/m) I _GoogleGtxTranslator iznad
+    oba potpuno promase."""
+
+    def __init__(self, target_language):
+        self.target_language = target_language
+
+    def translate(self, text):
+        response = requests.get(
+            "https://clients5.google.com/translate_a/t",
+            params={
+                "client": "dict-chrome-ex",
+                "sl": "auto",
+                "tl": self.target_language,
+                "q": text,
+            },
+            timeout=10,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"dict-chrome-ex endpoint HTTP {response.status_code}")
+        data = response.json()
+        if not data or not isinstance(data[0], str):
+            raise RuntimeError("dict-chrome-ex neocekivan odgovor")
+        return data[0]
+
+
+# Vidi PEDESETDRUGA GRESKA iznad zasto DeepL cilja preko sopstvene,
+# direktne mape umesto deep_translator-ove ugradjene (zastarele) liste.
+# Vecina jezika treba samo VELIKA SLOVA osnovnog koda (npr. "sr" -> "SR") -
+# ovde su SAMO poznati izuzeci.
+_DEEPL_TARGET_CODE_OVERRIDES = {
+    "iw": "HE",     # Hebrejski - moderan ISO kod ("he"), ne zastareli "iw".
+    "no": "NB",     # DeepL razlikuje bokmal/nynorsk - bokmal ("NB") je
+                    # razumna podrazumevana varijanta.
+    "zh-CN": "ZH",  # DeepL (klasican /v2/translate) nema odvojen kod za
+    "zh-TW": "ZH",  # pojednostavljeno/tradicionalno pismo kao CILJ - oba
+                    # mapiramo na generican "ZH" (isti kompromis kao
+                    # LANGUAGE_NAME_BY_CODE napomena u config/languages.py).
+    "en": "EN-US",  # DeepL zahteva REGIONALNU varijantu za engleski kao
+                    # CILJNI jezik (prost "EN" vazi za source, NE za
+                    # target) - US biramo kao razumnu podrazumevanu.
+    "pt": "PT-PT",  # Isti razlog kao "en" iznad, za portugalski CILJ.
+}
+
+
+def _to_deepl_target_code(target_language):
+    """Mapira nas kod jezika (Google Translate stil) u DeepL-ov ocekivan
+    kod cilja. Ako DeepL ipak ne podrzi neki jezik (ili nasu pretpostavljenu
+    varijantu), to NIJE greska koju ovde hvatamo - stvaran mrezni odgovor
+    ce jednostavno promasiti (HTTP greska), a _translate_with_provider_chain
+    prelazi na sledeceg provajdera (Google/MyMemory) - vidi PEDESETDRUGA
+    GRESKA iznad."""
+    if target_language in _DEEPL_TARGET_CODE_OVERRIDES:
+        return _DEEPL_TARGET_CODE_OVERRIDES[target_language]
+    return target_language.split("-")[0].upper()
+
+
+class _DeepLHTTPTranslator:
+    """Direktan HTTP omotac oko DeepL API v2 /translate endpoint-a
+    (besplatan nivo, api-free.deepl.com) - vidi PEDESETDRUGA GRESKA iznad
+    za punu pricu zasto NIJE koriscena deep_translator.DeeplTranslator
+    klasa. Izvorni jezik se NE navodi u zahtevu (DeepL ga sam prepoznaje
+    kad se "source_lang" izostavi - isto ponasanje kao GoogleTranslator
+    source="auto")."""
+
+    def __init__(self, api_key, target_language):
+        self.api_key = api_key
+        self._deepl_target = _to_deepl_target_code(target_language)
+
+    def translate(self, text):
+        try:
+            response = requests.post(
+                "https://api-free.deepl.com/v2/translate",
+                headers={"Authorization": f"DeepL-Auth-Key {self.api_key}"},
+                data={"text": text, "target_lang": self._deepl_target},
+                timeout=10,
+            )
+        except requests.exceptions.RequestException as exc:
+            raise RuntimeError(f"DeepL mrezna greska: {exc}") from exc
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"DeepL HTTP {response.status_code}: {response.text[:200]}"
+            )
+        data = response.json()
+        translations = data.get("translations") or []
+        if not translations:
+            raise RuntimeError("DeepL prazan odgovor")
+        return translations[0].get("text", "")
+
+
+# Vidi PEDESETDRUGA GRESKA iznad - MyMemory zahteva REGIONALNE kodove
+# jezika (npr. "sr-Latn-RS"), ne proste kodove kao Google/DeepL. Mapa je
+# RUCNO izvedena iz deep_translator.constants.MY_MEMORY_LANGUAGES_TO_CODES
+# (ne prepisana napamet) za jezike koje nas config/languages.py poznaje -
+# "sr" je NAMERNO mapiran na LATINICNU varijantu ("sr-Latn-RS", ne
+# cirilicnu "sr-Cyrl-RS") da bi se poklopilo sa podrazumevanom politikom
+# ove aplikacije (ChatTranslator.to_latin=True). Par retkih jezika (npr.
+# hebrejski "iw", norveski "no") nema nikakav odgovarajuci MyMemory kod -
+# za njih MyMemory jednostavno NIJE u lancu (vidi _build_provider_chain
+# ispod), sto je bezopasno (lanac se zavrsava na prethodnom provajderu,
+# isto kao i pre ove izmene).
+_MYMEMORY_TARGET_CODE_OVERRIDES = {
+    "af": "af-ZA", "ak": "ak-GH", "am": "am-ET", "ar": "ar-SA", "as": "as-IN",
+    "az": "az-AZ", "be": "be-BY", "bg": "bg-BG", "bho": "bho-IN", "bm": "bm-ML",
+    "bn": "bn-IN", "bs": "bs-BA", "ca": "ca-ES", "ceb": "ceb-PH", "ckb": "ckb-IQ",
+    "cs": "cs-CZ", "cy": "cy-GB", "da": "da-DK", "de": "de-DE", "dv": "dv-MV",
+    "ee": "ee-GH", "el": "el-GR", "en": "en-GB", "eo": "eo-EU", "es": "es-ES",
+    "et": "et-EE", "eu": "eu-ES", "fa": "fa-IR", "fi": "fi-FI", "fr": "fr-FR",
+    "ga": "ga-IE", "gd": "gd-GB", "gl": "gl-ES", "gn": "gn-PY", "gu": "gu-IN",
+    "ha": "ha-NE", "haw": "haw-US", "hi": "hi-IN", "hmn": "hmn-CN", "hr": "hr-HR",
+    "ht": "ht-HT", "hu": "hu-HU", "hy": "hy-AM", "id": "id-ID", "ig": "ig-NG",
+    "ilo": "ilo-PH", "is": "is-IS", "it": "it-IT", "ja": "ja-JP", "ka": "ka-GE",
+    "kk": "kk-KZ", "km": "km-KH", "kn": "kn-IN", "ko": "ko-KR", "ky": "ky-KG",
+    "la": "la-XN", "lb": "lb-LU", "lg": "lg-UG", "ln": "ln-LIN", "lo": "lo-LA",
+    "lt": "lt-LT", "lus": "lus-IN", "lv": "lv-LV", "mai": "mai-IN", "mg": "mg-MG",
+    "mi": "mi-NZ", "mk": "mk-MK", "ml": "ml-IN", "mn": "mn-MN", "mni-Mtei": "mni-IN",
+    "mr": "mr-IN", "ms": "ms-MY", "mt": "mt-MT", "my": "my-MM", "ne": "ne-NP",
+    "nl": "nl-NL", "nso": "nso-ZA", "ny": "ny-MW", "or": "or-IN", "pa": "pa-IN",
+    "pl": "pl-PL", "ps": "ps-PK", "pt": "pt-PT", "qu": "qu-PE", "ro": "ro-RO",
+    "ru": "ru-RU", "rw": "rw-RW", "sa": "sa-IN", "sd": "sd-PK", "si": "si-LK",
+    "sk": "sk-SK", "sl": "sl-SI", "sm": "sm-WS", "sn": "sn-ZW", "so": "so-SO",
+    "sq": "sq-AL", "sr": "sr-Latn-RS", "st": "st-LS", "su": "su-ID", "sv": "sv-SE",
+    "sw": "sw-KE", "ta": "ta-IN", "te": "te-IN", "tg": "tg-TJ", "th": "th-TH",
+    "ti": "ti-ET", "tk": "tk-TM", "tl": "tl-PH", "tr": "tr-TR", "ts": "ts-ZA",
+    "tt": "tt-RU", "ug": "ug-CN", "uk": "uk-UA", "ur": "ur-PK", "uz": "uz-UZ",
+    "vi": "vi-VN", "xh": "xh-ZA", "yi": "yi-YD", "yo": "yo-NG", "zh-CN": "zh-CN",
+    "zh-TW": "zh-TW", "zu": "zu-ZA",
+}
+
+
+# ---------------------------------------------------------------------------
+# PEDESETTRECA GRESKA (nastavak) - MyMemory-jev STVARAN REST API (za
+# razliku od Google-a i DeepL-a) uopste NE PODRZAVA "auto" kao izvorni
+# jezik (vidi opsirna napomena uz _ERROR_RESPONSE_MARKERS iznad). Da bi
+# MyMemory uopste mogao da radi (ne samo da "bezbedno promasi"), treba mu
+# STVARAN izvorni jezik - a ova aplikacija ga NIGDE unapred ne zna (chat
+# poruke dolaze na bilo kom od 133 jezika, bez oznake). Resenje: ISTA
+# OFFLINE detekcija (py3langid) koja se vec koristi za "[English]" oznaku
+# iznad (_source_language_label) - NIKAKAV dodatan mrezni poziv, pa ne
+# dodaje nikakav novi rizik od rate-limit-a. Isti prag pouzdanosti
+# (_MIN_ALPHA_CHARS_FOR_LANGUAGE_LABEL / _MIN_LANGUAGE_DETECTION_SCORE_
+# MARGIN) se namerno PONOVO koristi ovde - ako nismo dovoljno sigurni da
+# DETEKCIJU uopste PRIKAZEMO korisniku, nismo dovoljno sigurni ni da na
+# osnovu nje posaljemo pogresan jezicki par MyMemory-ju (pogresna
+# pretpostavka bi dala POGRESAN prevod, sto je gore nego da MyMemory
+# ovaj red jednostavno preskoci).
+#
+# NAPOMENA: ovo pretrazuje deep_translator.constants.MY_MEMORY_LANGUAGES_
+# TO_CODES DIREKTNO po PRIMARNOM potkodu detektovanog jezika - NE postojecu
+# _MYMEMORY_TARGET_CODE_OVERRIDES mapu iznad (ta mapa je indeksirana po
+# NASIM (Google-stil) kodovima, npr. "iw" za hebrejski, dok py3langid vraca
+# standardne ISO kodove, npr. "he" - isti kod bi promasio pretragu kroz
+# _MYMEMORY_TARGET_CODE_OVERRIDES, ali ga ova direktna pretraga ispravno
+# nalazi).
+# ---------------------------------------------------------------------------
+_mymemory_locale_by_primary_cache = None
+
+
+def _mymemory_locale_for_primary(primary_code):
+    """Vraca MyMemory-jev pun (regionalni) kod jezika za dati OBICAN
+    (ISO) primarni kod detektovanog jezika (npr. "sr" -> "sr-Latn-RS"), ili
+    None ako MyMemory nema NIJEDAN kod za taj primarni kod. Vidi napomena
+    iznad zasto se ovo radi DIREKTNOM pretragom umesto preko
+    _MYMEMORY_TARGET_CODE_OVERRIDES. Rezultat pretrage se cuva (mala mapa,
+    ~130 stavki) - racuna se samo jednom, pri prvom pozivu."""
+    global _mymemory_locale_by_primary_cache
+    if _mymemory_locale_by_primary_cache is None:
+        from deep_translator.constants import MY_MEMORY_LANGUAGES_TO_CODES
+
+        by_primary = {}
+        for locale_code in MY_MEMORY_LANGUAGES_TO_CODES.values():
+            primary = locale_code.split("-")[0].lower()
+            # Prvi nadjeni kod za dati primarni potkod se zadrzava - isti
+            # princip kao rucan izbor u _MYMEMORY_TARGET_CODE_OVERRIDES
+            # iznad (npr. srpski -> LATINICNA varijanta), samo automatski;
+            # za izvorni (ne ciljni) jezik ne postoje ovakve dvosmislenosti
+            # (razlika izmedju npr. sr-Latn-RS/sr-Cyrl-RS/sr-ME ne menja
+            # KOJI jezik se detektuje, samo je MyMemory-jeva INTERNA
+            # klasifikacija istog jezika - za IZVORNI jezik bilo koja
+            # varijanta radi podjednako dobro).
+            by_primary.setdefault(primary, locale_code)
+        _mymemory_locale_by_primary_cache = by_primary
+    return _mymemory_locale_by_primary_cache.get(primary_code.lower())
+
+
+def _detect_mymemory_source_locale(text):
+    """Pokusava da OFFLINE (py3langid, bez mreznog poziva) pogodi stvaran
+    izvorni jezik za MyMemory poziv - vidi opsirna napomena iznad zasto je
+    ovo uopste potrebno. Vraca MyMemory-jev pun kod jezika, ili None ako se
+    jezik ne moze dovoljno pouzdano odrediti ILI MyMemory nema kod za
+    detektovani jezik (u oba slucaja, pozivalac treba da odustane od
+    MyMemory-ja za ovaj red, ne da nagadja)."""
+    if len(_alpha_only(text)) < _MIN_ALPHA_CHARS_FOR_LANGUAGE_LABEL:
+        return None
+
+    try:
+        ranked = py3langid.rank(text)
+    except Exception:
+        return None
+
+    if len(ranked) < 2:
+        return None
+
+    (detected_code, top_score), (_, second_score) = ranked[0], ranked[1]
+    if top_score - second_score < _MIN_LANGUAGE_DETECTION_SCORE_MARGIN:
+        return None
+
+    return _mymemory_locale_for_primary(detected_code)
+
+
+class _MyMemoryAutoDetectTranslator:
+    """Omotac oko deep_translator.MyMemoryTranslator koji PRE svakog poziva
+    offline detektuje stvaran izvorni jezik (vidi _detect_mymemory_source_
+    locale iznad) umesto da salje "auto" (sto MyMemory-jev stvaran server
+    ODBIJA - vidi PEDESETTRECA GRESKA napomena uz _ERROR_RESPONSE_MARKERS).
+    Ako jezik ne moze pouzdano da se odredi, baca RuntimeError (ISTO kao
+    svaki drugi neuspeh provajdera) - _translate_with_provider_chain ce
+    jednostavno preskociti MyMemory za ovaj red, isto kao da je mrezni
+    poziv promasio."""
+
+    def __init__(self, mymemory_target):
+        self._mymemory_target = mymemory_target
+
+    def translate(self, text):
+        source_locale = _detect_mymemory_source_locale(text)
+        if not source_locale:
+            raise RuntimeError(
+                "MyMemory: izvorni jezik nije mogao pouzdano da se odredi (offline detekcija)"
+            )
+        # Isti jezik i na izvornoj i na ciljnoj strani - nema sta da se
+        # prevede (a MyMemory ume da odbije par sa identicnim jezicima
+        # porukom "PLEASE SELECT TWO DISTINCT LANGUAGES", sto bi ponovo bio
+        # isti "lazan uspeh" obrazac). Vracamo tekst nepromenjen - ISTI
+        # ishod kao i prevod koji bi samo vratio identican tekst.
+        if source_locale.split("-")[0].lower() == self._mymemory_target.split("-")[0].lower():
+            return text
+        return MyMemoryTranslator(source=source_locale, target=self._mymemory_target).translate(text)
+
+
+def _build_provider_chain(target_language, deepl_api_key=None):
+    """Gradi listu provajdera prevoda, PO REDOSLEDU pokusaja - vidi
+    PEDESETDRUGA GRESKA iznad za punu pricu. DeepL se dodaje SAMO ako je
+    korisnik uneo svoj licni API kljuc (gui/main_window.py) - bez njega,
+    ponasanje je IDENTICNO kao pre ove izmene (samo GoogleTranslator), uz
+    DODATE rezervne Google endpoint-e i MyMemory na kraju lanca."""
+    providers = []
+    if deepl_api_key:
+        providers.append(_DeepLHTTPTranslator(deepl_api_key, target_language))
+    providers.append(GoogleTranslator(source="auto", target=target_language))
+    providers.append(_GoogleGtxTranslator(target_language))
+    providers.append(_GoogleDictChromeExTranslator(target_language))
+    mymemory_target = _MYMEMORY_TARGET_CODE_OVERRIDES.get(target_language)
+    if mymemory_target:
+        # PEDESETTRECA GRESKA - vise NE saljemo source="auto" direktno
+        # (MyMemory-jev server to odbija - vidi napomena uz
+        # _ERROR_RESPONSE_MARKERS). _MyMemoryAutoDetectTranslator sam
+        # detektuje pravi izvorni jezik za SVAKI poziv (offline).
+        providers.append(_MyMemoryAutoDetectTranslator(mymemory_target))
+    return providers
+
+
+def _translate_with_provider_chain(providers, text):
+    """Redom pokusava SVAKI provajder iz liste - za SVAKI koristi
+    POSTOJECU _translate_with_retries logiku (NEPROMENJENA, dokazana kroz
+    citavu istoriju ispravki iznad), i prelazi na SLEDECI provajder SAMO
+    kad TRENUTNI potpuno iscrpi svoja 3 pokusaja. Vraca (prevod_ili_None,
+    poslednja_greska_ili_None) - ISTI oblik kao _translate_with_retries, pa
+    ChatTranslator/OutgoingTranslator ne menjaju sopstvenu logiku oko ovog
+    poziva (vidi PEDESETDRUGA GRESKA iznad)."""
+    last_error = None
+    for provider in providers:
+        translated, error = _translate_with_retries(provider, text)
+        if translated:
+            return translated, None
+        if error:
+            last_error = error
+    return None, last_error
+
+
 class ChatTranslator:
     """Prevodi CEO red chata - ali samo stvarnu poruku, ne i metapodatke
     (vreme/kanal/posiljalac), sa zastitom zagrada usred poruke i
@@ -1159,11 +1712,21 @@ class ChatTranslator:
     prevoda se transliterise iz cirilice u latinicu (Google Translate za
     srpski uvek vraca cirilicu)."""
 
-    def __init__(self, target_language="sr", to_latin=True, expand_abbreviations=True):
+    def __init__(
+        self,
+        target_language="sr",
+        to_latin=True,
+        expand_abbreviations=True,
+        deepl_api_key=None,
+    ):
         self.target_language = target_language
         self.to_latin = to_latin
         self.expand_abbreviations = expand_abbreviations
-        self._translator = GoogleTranslator(source="auto", target=target_language)
+        # PEDESETDRUGA GRESKA - lanac provajdera (DeepL opciono -> Google
+        # /m -> Google gtx -> Google dict-chrome-ex -> MyMemory) umesto
+        # jednog jedinog self._translator - vidi opsirna napomena iznad
+        # _build_provider_chain.
+        self._providers = _build_provider_chain(target_language, deepl_api_key)
 
     def translate_line(self, line):
         """Vraca preveden CEO red (isti format kao original - metapodaci
@@ -1176,18 +1739,22 @@ class ChatTranslator:
 
         TRIDESETTRECA GRESKA - tanak omotac oko translate_line_detailed()
         ispod, za postojece pozivaoce kojima treba SAMO tekst (odbacuje
-        drugu vrednost)."""
-        rendered, _failed = self.translate_line_detailed(line)
+        drugu i trecu vrednost)."""
+        rendered, _failed, _source_language = self.translate_line_detailed(line)
         return rendered
 
     def translate_line_detailed(self, line):
-        """Isto kao translate_line() iznad, ali vraca (rendered, failed) -
-        drugi element je True SAMO kad je prevod promasio zbog STVARNE
-        spoljne (mrezne/server) greske posle svih pokusaja - vidi
-        TRIDESETTRECA GRESKA iznad zasto je ovo main_window.py-jevom
-        odlozenom re-pokusaju potrebno da razlikuje od NAMERNIH odluka da
-        se vrati original (prazna poruka, transliteracija odbacena -
-        NIJE kvar, ponovni pokusaj im ne bi ni pomogao ni bio potreban)."""
+        """Isto kao translate_line() iznad, ali vraca (rendered, failed,
+        source_language) - drugi element je True SAMO kad je prevod
+        promasio zbog STVARNE spoljne (mrezne/server) greske posle svih
+        pokusaja - vidi TRIDESETTRECA GRESKA iznad zasto je ovo
+        main_window.py-jevom odlozenom re-pokusaju potrebno da razlikuje od
+        NAMERNIH odluka da se vrati original (prazna poruka, transliteracija
+        odbacena - NIJE kvar, ponovni pokusaj im ne bi ni pomogao ni bio
+        potreban). Treci element (PEDESETPRVA GRESKA) je puno ime izvornog
+        jezika (npr. "English") SAMO kad je red USPESNO preveden i mogli
+        smo pouzdano da ga odredimo - inace None (vidi
+        _source_language_label iznad za tacne uslove)."""
         # TRIDESETPETA/TRIDESETCETVRTA GRESKA (chat_processing.py) -
         # odbrana u dubinu, isti princip kao emotikon-ispravke ispod:
         # normalizacija se VEC desila u merge_wrapped_lines (PRE dedup-a),
@@ -1205,7 +1772,7 @@ class ChatTranslator:
         prefix = fix_channel_brackets(prefix)
 
         if not message.strip():
-            return prefix + message, False
+            return prefix + message, False, None
 
         # JEDANAESTA GRESKA (korisnikov zahtev - "..." dosledno zavrsavalo
         # sa "[prevod nije uspeo posle 3 pokusaja: prazan odgovor od
@@ -1223,7 +1790,7 @@ class ChatTranslator:
         # pokriva slova SVIH pisama (unicode), ne samo latinicu/cirilicu -
         # bezbedno hvata i strane/mesovite poruke.
         if not re.search(r"\w", message, re.UNICODE):
-            return prefix + message, False
+            return prefix + message, False, None
 
         # DVANAESTA GRESKA - vidi napomena uz _WAVE_EMOTE_OCR_FIX_RE iznad.
         # Normalizuje PRE zastite/prevoda, da "message" (koji se koristi i
@@ -1248,7 +1815,7 @@ class ChatTranslator:
         # CETRNAESTA GRESKA - vidi napomena uz _ALL_CAPS_WORD_RE iznad.
         protected = _lowercase_all_caps_words(protected)
 
-        translated, last_error = _translate_with_retries(self._translator, protected)
+        translated, last_error = _translate_with_provider_chain(self._providers, protected)
 
         # PRIVREMENA DIJAGNOSTIKA (dodato posle korisnikovog izvestaja o
         # visestrukim sumnjivim prevodima - npr. "hiii" prikazano kao "ovo"
@@ -1281,10 +1848,11 @@ class ChatTranslator:
                 prefix + message
                 + f"  [{notice}: {last_error}]",
                 True,
+                None,
             )
 
         if not translated:
-            return prefix + message, False
+            return prefix + message, False, None
 
         restored = _restore_brackets(translated, placeholders)
 
@@ -1345,9 +1913,15 @@ class ChatTranslator:
                 f"original={message!r} restored={restored!r} ratio="
                 f"{difflib.SequenceMatcher(None, restored, message).ratio():.3f}"
             )
-            return prefix + message, False
+            return prefix + message, False, None
 
-        return prefix + restored, False
+        # PEDESETPRVA GRESKA - detekcija SAMO ovde (uspesan, prihvacen
+        # prevod) - vidi opsirna napomena uz _source_language_label iznad
+        # zasto bas na "protected" (isti tekst koji je stvarno poslat na
+        # prevod), ne na sirovoj poruci.
+        source_language = _source_language_label(protected, self.target_language)
+
+        return prefix + restored, False, source_language
 
 
 # ---------------------------------------------------------------------------
@@ -1383,23 +1957,46 @@ class OutgoingTranslator:
     Vidi napomenu iznad klase za punu pricu/razliku u odnosu na
     ChatTranslator."""
 
-    def __init__(self, target_language="en", to_latin=True, expand_abbreviations=True):
+    def __init__(
+        self,
+        target_language="en",
+        to_latin=True,
+        expand_abbreviations=True,
+        deepl_api_key=None,
+    ):
         self.target_language = target_language
         self.to_latin = to_latin
         self.expand_abbreviations = expand_abbreviations
-        self._translator = GoogleTranslator(source="auto", target=target_language)
+        self._deepl_api_key = deepl_api_key
+        # PEDESETDRUGA GRESKA - vidi identicna izmena/napomena u
+        # ChatTranslator.__init__ iznad.
+        self._providers = _build_provider_chain(target_language, deepl_api_key)
 
     def set_target_language(self, target_language):
-        """Menja ciljni jezik - napravi NOVU GoogleTranslator instancu (isti
-        princip kao MainWindow.start_translator() pravi nov ChatTranslator
-        pri promeni jezika - deep-translator ne podrzava pouzdanu izmenu
+        """Menja ciljni jezik - ponovo gradi lanac provajdera (isti princip
+        kao MainWindow.start_translator() pravi nov ChatTranslator pri
+        promeni jezika - deep-translator ne podrzava pouzdanu izmenu
         target-a POSLE konstrukcije). Bezbedno je pozvati i kad se jezik
         NIJE stvarno promenio (rano se vraca, ne pravi nepotrebnu novu
         instancu)."""
         if target_language == self.target_language:
             return
         self.target_language = target_language
-        self._translator = GoogleTranslator(source="auto", target=target_language)
+        self._providers = _build_provider_chain(target_language, self._deepl_api_key)
+
+    def set_deepl_api_key(self, deepl_api_key):
+        """PEDESETDRUGA GRESKA (korisnikov zahtev) - korisnik je promenio
+        DeepL API kljuc u podesavanjima DOK je aplikacija vec pokrenuta
+        (self.outgoing_translator se pravi SAMO jednom, pri pokretanju
+        aplikacije - vidi gui/main_window.py - za razliku od
+        ChatTranslator-a koji se iznova pravi na svaki START). Bez ovoga,
+        nov kljuc ne bi vazio za "Write & Copy" dugme do sledeceg
+        pokretanja aplikacije. Bezbedno je pozvati i kad se kljuc NIJE
+        stvarno promenio."""
+        if deepl_api_key == self._deepl_api_key:
+            return
+        self._deepl_api_key = deepl_api_key
+        self._providers = _build_provider_chain(self.target_language, deepl_api_key)
 
     def translate(self, text):
         """Vraca preveden tekst. Prazan ulaz (posle strip()) vraca prazan
@@ -1424,7 +2021,7 @@ class OutgoingTranslator:
         # ostavila neprevedenog).
         protected = _lowercase_all_caps_words(protected)
 
-        translated, last_error = _translate_with_retries(self._translator, protected)
+        translated, last_error = _translate_with_provider_chain(self._providers, protected)
 
         if translated is None and last_error is not None:
             # CETRDESETOSMA/CETRDESETDEVETA GRESKA - vidi opsirna napomena

@@ -12,10 +12,10 @@ bi ta petlja nastavila da radi u pozadini bez ikakvog prikaza, sto nema
 smisla.
 """
 
-import html
-
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QMainWindow, QTextBrowser
+
+from gui.line_rendering import render_translated_line_html
 
 
 class TranslationWindow(QMainWindow):
@@ -44,12 +44,19 @@ class TranslationWindow(QMainWindow):
         # 13 zadrzava dosadasnju fiksnu vrednost za nikog ko ovo ne dira.
         self.text_view.setStyleSheet(f"background-color: #1e1e1e; font-size: {font_size}pt;")
         self.setCentralWidget(self.text_view)
+        # Cuvamo font_size (PEDESETPRVA GRESKA) - append_line ispod ga
+        # koristi da izracuna manju velicinu za oznaku izvornog jezika,
+        # relativno u odnosu na OVU (glavnu) velicinu teksta.
+        self._font_size = font_size
 
-    def append_line(self, hex_color, text):
-        # html.escape sprecava da chat tekst (koji moze da sadrzi "<",
-        # ">", "&") slucajno pokvari HTML formatiranje.
-        safe_text = html.escape(text)
-        self.text_view.append(f'<span style="color:#{hex_color};">{safe_text}</span>')
+    def append_line(self, hex_color, text, source_language=None):
+        # gui/line_rendering.py - deljena logika sa OverlayWindow.append_line
+        # (isti izgled na oba mesta - vidi napomenu tamo). source_language
+        # (PEDESETPRVA GRESKA) - puno ime izvornog jezika (npr. "English"),
+        # ili None (izostavlja oznaku) - vidi translation/translator.py::
+        # _source_language_label za tacne uslove.
+        html_line = render_translated_line_html(hex_color, text, source_language, self._font_size)
+        self.text_view.append(html_line)
 
     def closeEvent(self, event):
         self.closed.emit()

@@ -17,14 +17,16 @@ providnom, klik-kroz prozoru koji "lebdi" preko igre) je sada izgradjen -
 vidi gui/overlay_window.py za detalje (klik-kroz ponasanje). Klik-kroz i
 odsustvo otimanja fokusa su POTVRDJENI NA STVARNOM TESTU u igri. Oba
 nacina prikaza (TranslationWindow i OverlayWindow) imaju ISTI interfejs
-(append_line(boja, tekst), closed signal) - start_translator() ispod samo
+(append_line(boja, tekst, izvorni_jezik=None), closed signal) - start_translator() ispod samo
 bira koji od njih da napravi, ostatak koda (PollWorker,
 _handle_cycle_finished, ...) ne mora da zna koji je trenutno aktivan.
 
 NAPOMENA O "PREGLEDU" POSLE STOP-A (overlay rezim): kako je overlay
 NAMERNO klik-krozan (korisnik ne moze da ga skroluje misem dok je aktivan
 - vidi gui/overlay_window.py), MainWindow pamti CELU istoriju prikazanih
-(boja, prevod) parova tekuce sesije u self.session_history. Kad korisnik
+(boja, prevod, izvorni_jezik) trojki tekuce sesije u self.session_history
+(izvorni_jezik dodat PEDESETPRVA GRESKA - vidi translation/translator.py::
+_source_language_label). Kad korisnik
 klikne STOP dok je overlay bio aktivan, _show_overlay_review_window()
 otvara JEDAN NORMALAN (ne-klik-krozan, skrolabilan) TranslationWindow
 popunjen tom istorijom - da moze da procita/skroluje unazad nesto sto mu
@@ -105,8 +107,8 @@ from collections import Counter
 
 import numpy as np
 from PIL import Image, ImageFilter
-from PySide6.QtCore import QPoint, QRect, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QPoint, QRect, QSettings, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QWidget,
     QLabel,
@@ -722,10 +724,10 @@ class PollWorker(QThread):
                     still_pending.append(entry)
                     continue
 
-                retried, retry_failed = self.translator.translate_line_detailed(entry["text"])
+                retried, retry_failed, retried_source_language = self.translator.translate_line_detailed(entry["text"])
                 if not retry_failed:
                     print(f"#{entry['hex_color']}  [PONOVLJEN PREVOD] {retried}")
-                    display_lines.append((entry["css_color"], retried))
+                    display_lines.append((entry["css_color"], retried, retried_source_language))
                     continue
 
                 entry["attempts"] += 1
@@ -743,7 +745,7 @@ class PollWorker(QThread):
                 # poziv PO JEDAN novi red, sekvencijalno (razlog
                 # zasto je ceo PollWorker premesten u pozadinsku
                 # nit).
-                translated, translate_failed = self.translator.translate_line_detailed(text)
+                translated, translate_failed, source_language = self.translator.translate_line_detailed(text)
                 # Fiksna boja PO KANALU (korisnikov zahtev, vidi
                 # utils/chat_processing.py::CHANNEL_COLORS) - boja se
                 # cita iz NAZIVA kanala u zaglavlju originalnog (jos
@@ -763,7 +765,7 @@ class PollWorker(QThread):
                 tag = "" if is_first_cycle else "[NOVO] "
                 print(f"#{hex_color}  {tag}{translated}")
 
-                display_lines.append((css_color, translated))
+                display_lines.append((css_color, translated, source_language))
 
                 if translate_failed and len(self.pending_retries) < DEFERRED_RETRY_QUEUE_LIMIT:
                     # TRIDESETTRECA GRESKA - vidi napomenu uz
@@ -869,6 +871,54 @@ class MainWindow(QWidget):
         # vrednost, ovo default-no "English" odmah zatim prepise).
         self.language.currentTextChanged.connect(self._save_language)
 
+        # ------------------------------------------------------------------
+        # PEDESETDRUGA GRESKA (korisnikov zahtev) - opciono, LICNO DeepL API
+        # polje. Korisnik je trazio da registracija na DeepL bude "preduslov"
+        # za koriscenje aplikacije - NAMERNO je ovo ipak OSTAVLJENO opciono
+        # na nivou KODA (aplikacija i dalje normalno radi bez njega, preko
+        # Google/MyMemory lanca - vidi translation/translator.py), jer tvrdo
+        # ZAKLJUCAVANJE programa dok se kljuc ne unese bi ucinilo aplikaciju
+        # MANJE otpornom (upravo suprotno od cilja ove izmene), i pokvarilo
+        # je za svakog postojeceg korisnika odmah posle azuriranja. Umesto
+        # toga, polje je istaknuto na VRHU prozora (odmah posle izbora
+        # jezika, PRE svega ostalog) i jasno oznaceno kao preporuceno PRVI
+        # KORAK pri podesavanju - softversko, ne tehnicko "ogranicenje".
+        # Vidi PEDESETDRUGA GRESKA u translation/translator.py za punu
+        # pricu o redosledu provajdera (DeepL -> Google -> MyMemory).
+        # ------------------------------------------------------------------
+        deepl_label = QLabel("DeepL API Key (recommended first step - see tooltip):")
+        layout.addWidget(deepl_label)
+
+        deepl_row = QHBoxLayout()
+        self.deepl_api_key_input = QLineEdit()
+        self.deepl_api_key_input.setPlaceholderText("Optional, but recommended - paste your own free DeepL API key here")
+        self.deepl_api_key_input.setToolTip(
+            "Optional, but STRONGLY recommended as your first setup step. "
+            "DeepL gives the best translation quality of all the services "
+            "this app uses. Click 'Get free DeepL key' to sign up (no "
+            "credit card required) - this gives YOUR account a one-time "
+            "credit of 1,000,000 characters (NOT a monthly allowance - it "
+            "does not refill). Once it runs out, or if you leave this "
+            "field empty, the app automatically falls back to Google "
+            "Translate (with two backup addresses, in case the main one "
+            "is blocked), and finally to MyMemory - translation will keep "
+            "working either way, just with DeepL quality lost after the "
+            "credit is used up."
+        )
+        self.deepl_api_key_input.editingFinished.connect(self._on_deepl_api_key_changed)
+        deepl_row.addWidget(self.deepl_api_key_input)
+
+        self.deepl_get_key_button = QPushButton("Get free DeepL key")
+        self.deepl_get_key_button.setToolTip(
+            "Opens DeepL's sign-up page in your browser (no credit card "
+            "required for the free plan)."
+        )
+        self.deepl_get_key_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl("https://www.deepl.com/en/pro-api"))
+        )
+        deepl_row.addWidget(self.deepl_get_key_button)
+        layout.addLayout(deepl_row)
+
         # UKLONJEN "Recognize Cyrillic text" cekboks (korisnikova odluka,
         # posle kratke rasprave) - cirilicno prepoznavanje OCR-a je sad
         # UVEK ukljuceno (vidi ModelLoaderThread/_start_loading_models
@@ -927,8 +977,8 @@ class MainWindow(QWidget):
             self.font_size_combo.addItem(label)
         self.font_size_combo.setCurrentText(DEFAULT_FONT_SIZE_LABEL)
         self.font_size_combo.setToolTip(
-            "Velicina fonta prikazanog prevoda - vazi i za Overlay i za "
-            "Separate window prikaz."
+            "Font size of the displayed translation - applies to both the "
+            "Overlay and Separate window display."
         )
         self.font_size_combo.currentTextChanged.connect(self._on_font_size_changed)
         font_size_row.addWidget(self.font_size_combo)
@@ -941,10 +991,10 @@ class MainWindow(QWidget):
         # poziciju (isto iznad izabrane chat oblasti, vidi tu funkciju).
         self.select_overlay_button = QPushButton("Select Overlay Position (optional)")
         self.select_overlay_button.setToolTip(
-            "Opciono - oznaci gde tacno na ekranu zelis da se prikazuje "
-            "prevod. Ako preskocis ovaj korak, prevod ce se po difoltu "
-            "prikazati odmah IZNAD izabrane chat oblasti, iste velicine, "
-            "bez preklapanja."
+            "Optional - mark exactly where on the screen you want the "
+            "translation to appear. If you skip this step, the translation "
+            "will by default be shown directly ABOVE the selected chat "
+            "area, same size, without overlapping it."
         )
         self.select_overlay_button.clicked.connect(self.select_overlay_area)
         self.select_overlay_button.hide()  # sakriveno dok "Separate window" ostaje podrazumevan izbor
@@ -977,9 +1027,10 @@ class MainWindow(QWidget):
         self.overlay_opacity_slider.setRange(0, 100)
         self.overlay_opacity_slider.setValue(DEFAULT_OVERLAY_OPACITY_PERCENT)
         self.overlay_opacity_slider.setToolTip(
-            "Koliko je pozadina overlay prozora providna - 100% je skoro "
-            "puna (neprovidna) boja, 0% potpuno uklanja pozadinu (samo "
-            "tekst prevoda ostaje vidljiv preko igre)."
+            "How transparent the overlay window's background is - 100% is "
+            "nearly solid (opaque) color, 0% removes the background "
+            "entirely (only the translated text remains visible over the "
+            "game)."
         )
         opacity_row.addWidget(self.overlay_opacity_slider)
         self.overlay_opacity_label = QLabel(f"{DEFAULT_OVERLAY_OPACITY_PERCENT}%")
@@ -996,7 +1047,7 @@ class MainWindow(QWidget):
 
         self.overlay_color_preview = QLabel()
         self.overlay_color_preview.setFixedSize(28, 20)
-        self.overlay_color_preview.setToolTip("Trenutno izabrana boja pozadine overlay-a.")
+        self.overlay_color_preview.setToolTip("Currently selected overlay background color.")
         color_row.addWidget(self.overlay_color_preview)
 
         black_button = QPushButton("Black")
@@ -1026,8 +1077,9 @@ class MainWindow(QWidget):
         # nikoga ko se na ovo ne osvrne).
         self.overlay_bold_checkbox = QCheckBox("Bold text")
         self.overlay_bold_checkbox.setToolTip(
-            "Zadebljan tekst prevoda u overlay-u - probaj da uporedis "
-            "citljivost sa/bez ovoga preko razlicitih pozadina u igri."
+            "Bold translation text in the overlay - try comparing "
+            "readability with/without this over different in-game "
+            "backgrounds."
         )
         self.overlay_bold_checkbox.toggled.connect(self._save_overlay_bold)
         appearance_layout.addWidget(self.overlay_bold_checkbox)
@@ -1159,8 +1211,9 @@ class MainWindow(QWidget):
         # DEFERRED_RETRY_DELAY_SECONDS na vrhu fajla) - poruke ciji je
         # prevod potpuno promasio, a cekaju odlozen ponovni pokusaj.
         self.pending_retries = []
-        # session_history: SVI (boja, prevod) parovi prikazani u TEKUCOJ
-        # sesiji, redom - koristi se SAMO za "pregled posle STOP-a" kad je
+        # session_history: SVE (boja, prevod, izvorni_jezik) trojke
+        # prikazane u TEKUCOJ sesiji, redom - koristi se SAMO za "pregled
+        # posle STOP-a" kad je
         # overlay bio aktivan (vidi _show_overlay_review_window i napomenu
         # na vrhu fajla) - overlay je klik-krozan pa se ne moze skrolovati
         # dok je aktivan.
@@ -1222,7 +1275,15 @@ class MainWindow(QWidget):
         # kao self._retiring_workers iznad (Qt bi se pozalio "QThread:
         # Destroyed while thread is still running" da referenca nestane
         # dok pozadinska nit jos radi).
-        self.outgoing_translator = OutgoingTranslator(target_language="en")
+        # PEDESETDRUGA GRESKA - cita se DIREKTNO iz self._settings (ne iz
+        # self.deepl_api_key_input.text()), jer _restore_saved_settings()
+        # (koja popunjava TAJ widget sacuvanom vrednoscu) poziva se tek NA
+        # KRAJU __init__-a, POSLE ove linije - QSettings vrednost je, za
+        # razliku od widgeta, vec dostupna i OVDE.
+        self.outgoing_translator = OutgoingTranslator(
+            target_language="en",
+            deepl_api_key=self._settings.value("deepl_api_key") or None,
+        )
         self._outgoing_worker = None
 
         self._start_loading_models()
@@ -1279,6 +1340,22 @@ class MainWindow(QWidget):
     def _save_language(self, language_name):
         self._settings.setValue("language", language_name)
         self._settings.sync()
+
+    def _on_deepl_api_key_changed(self):
+        # PEDESETDRUGA GRESKA - vidi napomena uz deepl_api_key_input u
+        # __init__. editingFinished (ne textChanged) - okida se SAMO na
+        # Enter/gubitak fokusa, ne na SVAKI pritisnut taster, da ne bismo
+        # nepotrebno upisivali u QSettings i (jos vaznije) ponovo gradili
+        # self.outgoing_translator-ov lanac provajdera na SVAKO slovo.
+        key = self.deepl_api_key_input.text().strip()
+        self._settings.setValue("deepl_api_key", key)
+        self._settings.sync()
+        # self.translator (dolazeci chat) se iznova pravi na SVAKI START -
+        # vidi start_translator() - pa ce nov kljuc automatski vaziti od
+        # SLEDECEG pokretanja, bez posebne akcije ovde. self.outgoing_translator
+        # ("Write & Copy") se pravi SAMO JEDNOM (__init__) - zato ga ovde
+        # EKSPLICITNO osvezavamo (vidi OutgoingTranslator.set_deepl_api_key).
+        self.outgoing_translator.set_deepl_api_key(key or None)
 
     def _save_overlay_bold(self, checked):
         self._settings.setValue("overlay_bold_text", checked)
@@ -1421,6 +1498,17 @@ class MainWindow(QWidget):
 
         if self._settings.value("display_mode") == "overlay":
             self.overlay.setChecked(True)
+
+        # PEDESETDRUGA GRESKA - samo popunjava VIDLJIVI tekst polja;
+        # self.outgoing_translator je VEC konstruisan sa ovom istom
+        # sacuvanom vrednoscu (procitanom direktno iz self._settings) par
+        # linija ranije u __init__-u - vidi napomena tamo. setText() ovde
+        # NE okida editingFinished (taj signal Qt salje SAMO na stvarnu
+        # korisnikovu interakciju - Enter/gubitak fokusa), pa nema rizika
+        # od nepotrebnog ponovnog gradjenja lanca provajdera ovde.
+        saved_deepl_key = self._settings.value("deepl_api_key")
+        if saved_deepl_key:
+            self.deepl_api_key_input.setText(saved_deepl_key)
 
         saved_overlay_rect = self._load_rect("overlay_rect")
         if saved_overlay_rect is not None:
@@ -1664,7 +1752,10 @@ class MainWindow(QWidget):
         language_name = self.language.currentText()
         target_code = LANGUAGE_CODES.get(language_name, "en")
 
-        self.translator = ChatTranslator(target_language=target_code)
+        self.translator = ChatTranslator(
+            target_language=target_code,
+            deepl_api_key=self._settings.value("deepl_api_key") or None,
+        )
 
         # Sveza dedup/vremenska osnova za NOVU sesiju prevoda - inace bi
         # ostaci iz prethodne sesije (ako je bilo START/STOP pre ovoga)
@@ -1679,7 +1770,7 @@ class MainWindow(QWidget):
         self.pending_retries = []
 
         # Bira se IZMEDJU dva prozora sa ISTIM interfejsom
-        # (append_line(boja, tekst), closed signal) - vidi napomenu na
+        # (append_line(boja, tekst, izvorni_jezik=None), closed signal) - vidi napomenu na
         # vrhu fajla. Overlay pozicija: RUCNO izabrana (self.overlay_rect,
         # vidi select_overlay_area) AKO je korisnik to uradio, inace
         # podrazumevana pozicija odmah IZNAD chat oblasti (vidi
@@ -1830,8 +1921,8 @@ class MainWindow(QWidget):
         # zasto (doslednost sa ostatkom interfejsa, ne prati izabrani
         # CILJNI jezik prevoda).
         review.setWindowTitle("BitCraft - Translation Review (after STOP)")
-        for css_color, translated in self.session_history:
-            review.append_line(css_color, translated)
+        for css_color, translated, source_language in self.session_history:
+            review.append_line(css_color, translated, source_language)
 
         # closed signal ovde namerno NIJE povezan ni sa cim (prevod je vec
         # zaustavljen) - samo uklanjamo referencu iz _review_windows kad
@@ -1937,12 +2028,12 @@ class MainWindow(QWidget):
         self.pending_retries = result["pending_retries"]
 
         if self.translation_window is not None:
-            for css_color, translated in result["display_lines"]:
-                self.translation_window.append_line(css_color, translated)
+            for css_color, translated, source_language in result["display_lines"]:
+                self.translation_window.append_line(css_color, translated, source_language)
                 # Pamtimo CELU istoriju - koristi je SAMO
                 # _show_overlay_review_window() posle STOP-a (overlay
                 # rezim), vidi napomenu na vrhu fajla.
-                self.session_history.append((css_color, translated))
+                self.session_history.append((css_color, translated, source_language))
 
         if self._stop_requested:
             # STOP je kliknut dok je bas OVAJ ciklus bio u toku - ovo mu

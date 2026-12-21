@@ -110,11 +110,11 @@ tekst crta kao potpuno odvojena, naknadna operacija u ISTOM painter
 kontekstu.
 """
 
-import html
-
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QTextCursor, QTextDocument
 from PySide6.QtWidgets import QWidget
+
+from gui.line_rendering import render_translated_line_html
 
 # NAPOMENA O SKROLOVANJU: ranije (dok je tekst crtao QTextBrowser) je
 # vertikalni klizac EKSPLICITNO iskljucivan (Qt.ScrollBarAlwaysOff), jer je
@@ -159,6 +159,10 @@ class OverlayWindow(QWidget):
         self._background_rgb = background_rgb
         self._opacity_percent = opacity_percent
         self._text_color = _contrasting_text_color(background_rgb)
+        # Cuvamo font_size (PEDESETPRVA GRESKA) - append_line ispod ga
+        # koristi da izracuna manju velicinu za oznaku izvornog jezika,
+        # relativno u odnosu na OVU (glavnu) velicinu teksta.
+        self._font_size = font_size
 
         # Atributi PRE flags/geometry/show - vidi napomenu u docstringu
         # klase (red o "ORDER").
@@ -233,12 +237,13 @@ class OverlayWindow(QWidget):
 
         painter.end()
 
-    def append_line(self, hex_color, text):
-        # html.escape sprecava da chat tekst (koji moze da sadrzi "<",
-        # ">", "&") slucajno pokvari HTML formatiranje - ista logika kao
-        # TranslationWindow.append_line.
-        safe_text = html.escape(text)
-        html_line = f'<span style="color:#{hex_color};">{safe_text}</span>'
+    def append_line(self, hex_color, text, source_language=None):
+        # gui/line_rendering.py - deljena logika sa TranslationWindow.append_line
+        # (isti izgled na oba mesta - vidi napomenu tamo). source_language
+        # (PEDESETPRVA GRESKA) - puno ime izvornog jezika (npr. "English"),
+        # ili None (izostavlja oznaku) - vidi translation/translator.py::
+        # _source_language_label za tacne uslove.
+        html_line = render_translated_line_html(hex_color, text, source_language, self._font_size)
 
         cursor = QTextCursor(self._document)
         cursor.movePosition(QTextCursor.End)

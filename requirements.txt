@@ -17,6 +17,29 @@ onnx
 huggingface_hub
 deep-translator
 
+# PEDESETPRVA GRESKA (korisnikov zahtev) - oznaka izvornog jezika
+# ("[English]") na kraju svakog prevedenog reda, vidi translation/
+# translator.py::_source_language_label. deep-translator/Google Translate
+# NIGDE ne izlaze koji je izvorni jezik prepoznao (samo vracaju prevod), pa
+# nam treba SOPSTVENA (offline, bez dodatnog mreznog poziva - ne zelimo da
+# UDVOSTRUCIMO vec poznat rizik od Google rate-limit/server gresaka, vidi
+# opsirne napomene u translator.py) detekcija jezika. Isprobana je prvo
+# "langdetect" (najpoznatija) - ALI njena instalacija je PUKLA na OVOM
+# development okruzenju sa novijim setuptools-om (stara "install_layout"
+# distutils opcija koju je setuptools uklonio, poznat kompatibilnosni
+# problem paketa koji nema azuriranje od 2021), rizik da isto pukne i na
+# korisnikovoj masini. py3langid (aktivno odrzavan fork) instalira se
+# cisto (pravi wheel, ne stari setup.py) i daje isti posao.
+py3langid
+
+# PEDESETDRUGA GRESKA (korisnikov zahtev) - lanac rezervnih besplatnih
+# provajdera prevoda (DeepL, rezervni Google endpoint-i) - vidi opsirna
+# napomena u translation/translator.py. "requests" je VEC bio tranzitivna
+# zavisnost (deep-translator ga sam koristi iznutra), ali ga sada
+# koristimo i DIREKTNO u nasem sopstvenom kodu, pa ga ovde navodimo
+# eksplicitno (ne oslanjamo se vise na to da ga neko DRUGI paket povuce).
+requests
+
 # Windows-specifično (hvatanje prozora igre) - OVA APLIKACIJA RADI SAMO
 # NA WINDOWS-U, vidi README.md.
 pywin32

@@ -277,3 +277,35 @@ LANGUAGE_CODES = {
     "Yoruba": "yo",
     "Zulu": "zu",
 }
+
+# ---------------------------------------------------------------------------
+# PEDESETPRVA GRESKA (korisnikov zahtev) - obrnuta mapa (kod -> puno ime
+# jezika), izvedena iz LANGUAGE_CODES iznad. Koristi se u translation/
+# translator.py (_source_language_label) da bismo "[jezik sa kog je
+# prevedeno]" oznaku na kraju prevedenog reda prikazali punim, citljivim
+# imenom (npr. "English") umesto sirovog ISO koda (npr. "en") - citljivo
+# bez obzira na maternji jezik korisnika koji cita prevod.
+#
+# Kljucevi su NAMERNO malim slovima - detektor jezika (py3langid) i Google
+# Translate kodovi iznad se porede case-insensitive (npr. detektor moze
+# vratiti "zh", Google Translate koristi "zh-CN"/"zh-TW").
+# ---------------------------------------------------------------------------
+LANGUAGE_NAME_BY_CODE = {code.lower(): name for name, code in LANGUAGE_CODES.items()}
+
+# Rucni dodaci za POZNATA odstupanja izmedju koda koji vraca py3langid
+# (detektor jezika) i Google Translate kodova iznad (LANGUAGE_CODES) - bez
+# ovoga bi detekcija za ova dva slucaja tiho promasila (kod ne bi bio u
+# mapi iznad), pa bi oznaka jezika bila izostavljena i kad je STVARNO mogla
+# pouzdano da se odredi:
+#   - "he" (savremeni ISO 639-1 kod za hebrejski, koji koristi py3langid)
+#     naspram "iw" (stariji/zastareo kod koji I DALJE koristi Google
+#     Translate/deep-translator - vidi LANGUAGE_CODES["Hebrew"] iznad).
+#   - "zh" (genericki kod za kineski, bez razlike u pismu - py3langid ne
+#     razlikuje pojednostavljeno/tradicionalno) naspram nasih "zh-CN"/
+#     "zh-TW" - namerno biramo pojednostavljeno kao podrazumevano (cesce
+#     zastupljeno pismo globalno), SVESTAN kompromis, ne pokusaj da
+#     pogodimo koje je pismo stvarno bilo u pitanju.
+LANGUAGE_NAME_BY_CODE.update({
+    "he": "Hebrew",
+    "zh": "Chinese (Simplified)",
+})

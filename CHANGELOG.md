@@ -7,6 +7,114 @@ and versioning follows a simple `MAJOR.MINOR.PATCH` scheme described in
 `src/version.py`. This project does not have automated releases/CI - version
 numbers and this file are updated by hand.
 
+## [1.2.1] - 2026-12-21
+
+### Fixed
+
+- **MyMemory step of the fallback chain (added in 1.2.0) could display a
+  literal MyMemory error message as if it were a translation.** Found via
+  a real-world report: after removing the DeepL key to test the fallback
+  chain, nearly every chat line came back as the exact sentence `'AUTO' IS
+  AN INVALID SOURCE LANGUAGE . EXAMPLE: LANGPAIR=EN|IT USING 2 LETTER ISO
+  OR RFC3066 LIKE ZH-CN. ALMOST ALL LANGUAGES SUPPORTED BUT SOME MAY HAVE
+  NO CONTENT` instead of an actual translation.
+
+  Root cause: unlike Google and DeepL, MyMemory's real server does not
+  accept "auto" as a source language - it was rejecting every request and
+  returning that rejection message with a normal success status, so the
+  app had no way to tell it apart from a real translation.
+
+  Fix: MyMemory now detects the source language itself (offline, no extra
+  network call) before each request, instead of sending "auto". As a
+  second, independent safety net, that exact error text (and MyMemory's
+  documented daily-quota-exceeded message) are now explicitly recognized
+  as failures, so even if this specific response reappears for any other
+  reason it will correctly fall through to the normal
+  "[Translation failed...]" notice instead of being shown as a translation.
+
+## [1.2.0] - 2026-12-21
+
+### Added
+
+- **Automatic fallback chain for translation**, to address the Google
+  Translate rate-limit/"too many requests" errors that had become
+  increasingly frequent (confirmed, via live testing, that Google is
+  currently blocking the app's main translation address with a bot-check
+  page - this is an external, Google-side restriction, not something this
+  app can fix outright, but it can now route around it automatically).
+  Nothing here requires any payment - every option is free.
+
+  Translation is now attempted, in order, until one succeeds:
+  1. **DeepL** - *only if you've entered your own free DeepL API key* (see
+     below) - the best translation quality of the options here.
+  2. **Google Translate**, main address (unchanged, same as before).
+  3. **Google Translate**, backup address #1.
+  4. **Google Translate**, backup address #2.
+  5. **MyMemory** - a free, no-signup last resort (lower quality, limited
+     daily quota, used only if everything above fails).
+
+  Each step is only tried after the previous one has completely failed -
+  when the main service is working, nothing about translation behavior or
+  speed changes from before.
+
+- **Optional DeepL API key field** (new field near the top of the window,
+  right under the language selector) - entering your own free DeepL key is
+  recommended as a first setup step, since it gives noticeably better
+  translation quality than Google/MyMemory. A "Get free DeepL key" button
+  opens DeepL's sign-up page (no credit card required).
+
+  **Important to know**: DeepL's free plan gives your account a
+  **one-time credit of 1,000,000 characters - this does NOT renew
+  monthly**. Once it's used up, DeepL stops working for your account and
+  the app automatically falls back to Google/MyMemory (translation keeps
+  working either way, just without DeepL's quality from that point on for
+  you). This field is entirely optional - the app works exactly as before
+  if you leave it empty.
+
+## [1.1.0] - 2026-09-08
+
+### Added
+
+- **Source language label** next to every successfully translated line
+  (Overlay, Separate window, and the post-STOP "Session History" review
+  window) - shows which language the line was translated *from*, e.g.
+  `[English]`, in a smaller, always-bold font right after the translated
+  text (bold regardless of the "Bold text" overlay option, which only
+  affects the main translated text). Detection is fully offline
+  (`py3langid`) - it never makes an extra network call, so it can't add
+  to the already-known risk of Google Translate rate-limit/server errors
+  (see other entries in this file).
+
+  Three known, intentional limitations of this label - not bugs, worth
+  knowing before reporting them as one:
+  - **The detected source language can occasionally be wrong.** Automatic
+    language detection is a best-effort guess, not a certainty - this is
+    most likely between closely related languages (e.g. Serbian,
+    Croatian and Bosnian, historically the same language - a safeguard
+    already treats those three as equivalent to each other when
+    comparing against the target language, but a wrong guess for some
+    other language pair can still occasionally happen).
+  - **Very short words/messages get no label at all**, on purpose - there
+    simply isn't enough text for the detector to be reasonably
+    confident, so the label is left off rather than risk showing a wrong
+    guess (same "don't show something we're not confident about"
+    approach used elsewhere in this app, e.g. the transliteration guard
+    below).
+  - **No label appears when the message was already in the target
+    language** - since nothing was actually "translated from" a
+    different language in that case.
+
+### Fixed
+
+- **A handful of tooltips were still in Serbian**, inconsistent with the
+  rest of the interface (which is entirely in English regardless of the
+  chosen translation language - see the note in `gui/translation_window.py`
+  about this same principle). Found via the "Select Overlay Position
+  (optional)" button tooltip; the same oversight was also present on the
+  "Translation font size" dropdown, the "Overlay opacity" slider, the
+  overlay background color preview, and the "Bold text" checkbox - all
+  five are now in English.
+
 ## [1.0.1] - 2026-09-06
 
 First patch after the public v1.0.0 release, based on real feedback from
