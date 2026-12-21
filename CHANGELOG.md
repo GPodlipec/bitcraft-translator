@@ -7,6 +7,25 @@ and versioning follows a simple `MAJOR.MINOR.PATCH` scheme described in
 `src/version.py`. This project does not have automated releases/CI - version
 numbers and this file are updated by hand.
 
+## [1.2.2] - 2026-12-21
+
+### Fixed
+
+- **Startup splash screen (the brief "loading" image shown before the main
+  window appears) kept showing an old version number** (e.g. `v1.1.0`)
+  even after the app itself was correctly updated. Cause: `assets/splash.png`
+  is a plain, static image with the version number drawn directly into its
+  pixels - it was never regenerated after the version-number generator
+  script was lost in an earlier environment reset, so it stayed frozen at
+  whatever version it was last created at, no matter how many times
+  `src/version.py` changed afterward.
+
+  Added `build_splash.py` (new file, project root) to regenerate
+  `assets/splash.png` from the current `APP_VERSION`. Run `python
+  build_splash.py` after bumping the version, then rebuild the `.exe` as
+  usual (the splash image only takes effect on the next PyInstaller build -
+  see `BUILD.md`).
+
 ## [1.2.1] - 2026-12-21
 
 ### Fixed

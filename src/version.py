@@ -19,4 +19,4 @@ ali bez stroge SemVer specifikacije - rucno odrzavano).
 Vidi CHANGELOG.md (u korenu projekta) za istoriju izmena po verzijama.
 """
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"

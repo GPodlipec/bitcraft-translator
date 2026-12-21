@@ -44,7 +44,7 @@ The result is a **folder**, `dist/BitCraftTranslator/`, containing `BitCraftTran
 
 `assets/splash.png` (checked into the repo) is shown by PyInstaller's built-in `--splash` mechanism almost immediately when `BitCraftTranslator.exe` is launched - before the app's own Python code even starts running - and stays on screen until `main.py` explicitly closes it (right before the main window appears), covering the PySide6/onnxruntime import time that's still there even with `--onedir`. `main.py`'s capture-worker dispatch also closes it as its very first action, since the bootloader shows the splash on *every* launch of the `.exe`, including the repeated `--capture-worker` relaunches - with `--onedir` those relaunches are fast, so this keeps any splash flash on those imperceptible rather than a visible flicker every ~3 seconds.
 
-To change the splash image later, regenerate `assets/splash.png` (480x270 recommended) and rebuild - no code changes needed unless the message/logic itself should change (see `_close_splash_screen()` in `main.py`).
+To update the splash image (e.g. after bumping the version), run `python build_splash.py` from the project root (same `.venv`, Pillow already available via the OCR dependencies) - it regenerates `assets/splash.png` (480x270) from the current `APP_VERSION` in `src/version.py`, then rebuild. No code changes needed unless the message/logic itself should change (see `_close_splash_screen()` in `main.py`).
 
 ## What to check on a test run
 
